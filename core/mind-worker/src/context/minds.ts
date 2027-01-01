@@ -13,7 +13,7 @@ import type { Door } from "iterate/workers";
 import { assertDeliveryCaller, hopCaller } from "./hop-caller.ts";
 
 export const MINDS_ROOT_DESCRIPTION =
-  "another mind that lets this one in, by its control-plane hostname, as a row's target: `subscribe({ name, target: \"itx.minds.get('<hostname>').deliverEvents\" })` signs each event with this mind's key and adds it on that mind under /minds/<this mind's id><the event's path>, signed for the id that the log at that hostname proves; `.at('<path>').deliverEvents` adds it at that context of the other mind instead, when its rule lets this mind append there (minds.md in the config repo); `itx.minds.get('<hostname or id>').fetch(request)` sends an https request to that mind signed as this one, five minutes, so its boundary stamps this mind as the caller (a WebSocket upgrade is refused on this path). A mind with no key (config `identity: \"simple\"`) signs nothing: its `.fetch(request)` carries the token of its meld with the mind at that hostname, which the vault keeps at /secrets/meld.<hostname> (iterate/simple-identity `meldOAuthOptions`), and it has no deliverEvents. It is `itx.fetch(request, { signFor: '<hostname>' })` of the context where dispatch starts, one Request and nothing more, so that context's rule for itx.fetch decides it: for loaded code that is the caller, wherever the call is spelled (`minds` is answered at the caller); a member's itx.cd(<context>) handle starts at that context, so there that context's fetch decides. A mask refuses it, and a narrow fetch passes the request on and nothing else, so the built-in does not sign it (a request that names a by-proxy secret is still signed by the secrets Worker for that proxy); a context signs wherever it can reach the built-in fetch unchanged, its own or another context's by itx.cd, exactly as it can fetch there: a table that masks its own fetch and leaves itx.cd('/') open has not narrowed fetch. The kernel's loop count does not cross a mind's edge: never answer another mind's request or event with one to that mind unless the app bounds the exchange itself (a nest of requests ends only at Cloudflare's limit, a 503 at about the 14th; a chain of events never ends)";
+  "another mind that lets this one in, by its control-plane hostname, as a row's target: `subscribe({ name, target: \"itx.minds.get('<hostname>').deliverEvents\" })` signs each event with this mind's key and adds it on that mind under /minds/<this mind's id><the event's path>, signed for the id that the log at that hostname proves; `.at('<path>').deliverEvents` adds it at that context of the other mind instead, when its rule lets this mind append there. Use `.at(path, recipientMindId)` to bind a subscription to that recipient; `itx.minds.get('<hostname or id>').fetch(request)` sends an https request to that mind signed as this one, five minutes, so its boundary stamps this mind as the caller (a WebSocket upgrade is refused on this path). A mind with no key (config `identity: \"simple\"`) signs nothing: its `.fetch(request)` carries the token of its meld with the mind at that hostname, which the vault keeps at /secrets/meld.<hostname> (iterate/simple-identity `meldOAuthOptions`), and it has no deliverEvents. It is `itx.fetch(request, { signFor: '<hostname>' })` of the context where dispatch starts, one Request and nothing more, so that context's rule for itx.fetch decides it: for loaded code that is the caller, wherever the call is spelled (`minds` is answered at the caller); a member's itx.cd(<context>) handle starts at that context, so there that context's fetch decides. A mask refuses it, and a narrow fetch passes the request on and nothing else, so the built-in does not sign it (a request that names a by-proxy secret is still signed by the secrets Worker for that proxy); a context signs wherever it can reach the built-in fetch unchanged, its own or another context's by itx.cd, exactly as it can fetch there: a table that masks its own fetch and leaves itx.cd('/') open has not narrowed fetch. The kernel's loop count does not cross a mind's edge: never answer another mind's request or event with one to that mind unless the app bounds the exchange itself (a nest of requests ends only at Cloudflare's limit, a 503 at about the 14th; a chain of events never ends)";
 
 const NOT_SENT = [...PLATFORM_NAMESPACES, "mind-meld"];
 
@@ -51,17 +51,20 @@ export function mindsRoot(
           "INVALID_INPUT",
           "minds.get(mind): another mind's control-plane hostname, or its id, lowercase",
         );
-      const delivery = (at?: string): InvokeHandle =>
+      const delivery = (at?: string, expected?: string): InvokeHandle =>
         new LookupHandle(async (methodSteps) => {
           const [first, ...rest] = methodSteps;
           if (!at && Array.isArray(first) && first[0] === "at") {
-            const path = first[1];
-            if (first.length !== 2 || !isContextPath(path))
+            const [, path, recipient] = first;
+            if (first.length === 3 && (typeof recipient !== "string" || !isMindId(recipient)))
+              throw codedError("INVALID_INPUT", "at(path, recipient) requires a mind ID");
+            if (first.length > 3 || !isContextPath(path))
               throw codedError(
                 "INVALID_INPUT",
                 "minds.get(hostname).at(path): a context's own path, with no empty, . or .. segment",
               );
-            return rest.length > 0 ? delivery(path).invoke(rest) : delivery(path);
+            const target = delivery(path, recipient as string | undefined);
+            return rest.length > 0 ? target.invoke(rest) : target;
           }
           const [call] = methodSteps;
           if (!at && methodSteps.length === 1 && Array.isArray(call) && call[0] === "fetch") {
@@ -72,9 +75,9 @@ export function mindsRoot(
               );
             return signedMindFetch(call[1], context, peer);
           }
-          return deliver(methodSteps, at);
+          return deliver(methodSteps, at, expected);
         });
-      const deliver = async (methodSteps: Parameters<InvokeHandle["invoke"]>[0], at?: string) => {
+      const deliver = async (methodSteps: Parameters<InvokeHandle["invoke"]>[0], at?: string, expected?: string) => {
         const [call] = methodSteps;
         const method = Array.isArray(call) ? call[0] : undefined;
         if (methodSteps.length !== 1 || (method !== "deliverEvents" && method !== "deliverEvent"))
@@ -101,6 +104,8 @@ export function mindsRoot(
         try {
           const published = await publishedMindOf(peer, ownFetch);
           if ("why" in published) throw new Error(`${peer} gave no identity: ${published.why}`);
+          if (expected && published.expected !== expected)
+            throw codedError("FORBIDDEN", "The hostname now identifies a different recipient");
           for (const event of events) {
             if (NOT_SENT.some((name) => event.type.startsWith(`events.iterate.com/${name}/`)))
               continue;

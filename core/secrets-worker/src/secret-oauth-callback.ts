@@ -23,7 +23,6 @@ type CompleteOAuth = (
     code: string;
     nonce: string;
     by: PageCaller;
-    cloudProof: string;
     programmatic?: boolean;
   },
 ) => Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal>;
@@ -115,7 +114,6 @@ export async function secretOAuthCallback(
       code,
       nonce: state.nonce,
       by: admission.by,
-      cloudProof: params.get("cloud_proof") || "",
     });
   } catch (error) {
     return callbackPage(
@@ -166,7 +164,7 @@ async function programmaticOAuthCallback(request: Request, complete: CompleteOAu
     return Response.json({ ok: false }, { status: 400 });
   try {
     const answer = await complete(state.path, {
-      nonce: state.nonce, code: input.code, by: null, cloudProof: "", programmatic: true,
+      nonce: state.nonce, code: input.code, by: null, programmatic: true,
     });
     const response = "refused" in answer
       ? Response.json({ ok: false }, { status: 403 })

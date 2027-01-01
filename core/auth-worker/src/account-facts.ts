@@ -25,7 +25,6 @@ type KeyAdded =
       actor: string;
       paths: string[];
       provide?: string;
-      cloud?: string;
       addedBy: string;
     };
 

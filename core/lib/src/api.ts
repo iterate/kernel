@@ -208,22 +208,18 @@ export type SecretProxy = { mind: string; url: string };
 
 export type ClientAuth = "client_secret_basic" | "client_secret_post" | "none";
 
-export type CloudClientName = { cloud: string; origin: string };
-
 export type SecretRefresh =
   | {
       kind: "oauth-refresh-token";
       tokenEndpoint: string;
       clientAuth?: ClientAuth;
       resource?: string;
-      client?: { platform: IntegrationProvider } | CloudClientName;
       statuses?: number[];
     }
   | {
       kind: "github-app-installation";
       apiOrigin: string;
       installationId: string;
-      client: { platform: "github" } | { mind: "github" } | CloudClientName;
       statuses?: number[];
     }
   | { kind: "worker"; source: string; statuses?: number[] };
@@ -232,8 +228,6 @@ export type SecretCatalogEntry = {
   path: string;
   urls: string[];
   refresh?: SecretRefresh["kind"];
-  cloud?: string;
-  cloudOrigin?: string;
   refreshSourceSha256?: string;
   createdAt: string;
   public?: Record<string, string>;
@@ -321,12 +315,6 @@ export type SecretEqualsVerification = {
   field?: string;
 };
 
-export type IntegrationProvider = "slack" | "google" | "cloudflare" | "github" | "x";
-
-export type SecretOAuthClient = CloudClientName & {
-  accounts?: string[];
-};
-
 export type SecretOAuthOptions = {
   /** A public client grant with no automatic refresh. Requires revocationEndpoint. Delete reports whether revocation succeeded. */
   temporary?: boolean;
@@ -336,14 +324,13 @@ export type SecretOAuthOptions = {
   tokenEndpoint?: string;
   clientId?: string;
   clientSecret?: string;
-  client?: SecretOAuthClient;
-  install?: boolean;
   next?: string;
   completedByUserId?: string;
   clientAuth?: ClientAuth;
   scope?: string;
   grantedWithin?: string[];
   revocationEndpoint?: string;
+  /** Resource host origins this secret may be sent to, separate from tokenEndpoint. */
   urls?: string[];
   extra?: Record<string, string>;
   expectAccount?: string;
@@ -1071,13 +1058,6 @@ export interface IterateContextApi {
       cell: string,
       proof: string,
     ): Promise<{ path: string }>;
-    refreshGrants(): Promise<
-      (
-        | { path: string; outcome: "refreshed" | "fresh" }
-        | { path: string; outcome: "failed"; error: string; answerLost?: true }
-      )[]
-    >;
-    cloud(origin: string): Promise<{ origin: string; clients: string[] }>;
     collectFromUser(input: CollectSecretInput): Promise<CollectSecretLink>;
     verifyHmac(path: string, input: SecretHmacVerification): Promise<boolean>;
     signHmac(path: string, input: SecretHmacSigning): Promise<string>;

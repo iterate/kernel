@@ -703,7 +703,7 @@ async function lockedDependencyGraph(
     specifiers,
     ranges: Object.fromEntries(packages.map((name) => [name, dependencies[name]!])),
     externals: [...WORKERD_BUILTINS, ...platformPackages(opts.platform)],
-    nodejsCompat: opts.nodejsCompat === true,
+    target: opts.nodejsCompat ? "node" : "es2022",
   };
   const key = `module-lock-3/${await sha256Hex(JSON.stringify(lockInput))}`;
   const stored = await opts.store.get(key);
@@ -788,13 +788,16 @@ function npmSelfImportOf(specifier: string, importer: URL): string | undefined {
 }
 
 async function resolveFromEsm(
-  lock: { specifiers: string[]; externals: string[] },
+  lock: { specifiers: string[]; externals: string[]; target: string },
   bases: Record<string, string>,
   origin: string,
   opts: ResolveOptions,
 ): Promise<DependencyGraph> {
   const { where, platform } = opts;
-  const query = new URLSearchParams({ target: "es2022", external: lock.externals.join(",") });
+  const query = new URLSearchParams({
+    target: lock.target,
+    external: lock.externals.join(","),
+  });
   const modules: CodeModules = {};
   const platformModules = new Set<string>();
   const started = new Map<string, string>();

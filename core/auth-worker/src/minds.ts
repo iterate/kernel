@@ -105,13 +105,6 @@ export async function mindKeyOf(
   };
 }
 
-export async function enrolledHere(env: Env, mind: string): Promise<boolean> {
-  const row = await env.DB.prepare(`select domain, mind, append, key, state from mind_melds where mind = ?1`)
-    .bind(mind)
-    .first<MeldRow>();
-  return !!row && pathsOf(row, mind).includes(`/minds/${mind}/`);
-}
-
 async function keptStateOf(env: Env, mind: string) {
   const row = await env.DB.prepare(`select state from mind_melds where mind = ?1 and state is not null`)
     .bind(mind)

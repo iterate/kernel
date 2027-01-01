@@ -3,7 +3,7 @@ import type { ItxExpression } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import { failureKind } from "iterate/platform-retry";
 import type { ItxEntrypointScope } from "core-itx";
-import type { MindState } from "./contract.ts";
+import { MindContract, type MindState } from "./contract.ts";
 import { asksForPublication, MindProcessor, publishConfig } from "./processor.ts";
 import { probedConfig, type MindPublisher } from "./publication.ts";
 import { admittedElsewhere, ModuleResolution } from "./resolution.ts";
@@ -359,4 +359,40 @@ test("repo restarts cross resolution RPC as unavailable, real refusals stay refu
   }
   invoke.mockResolvedValueOnce([]);
   await expect(admit(asked)).rejects.toThrow("publication refused");
+});
+
+test("MindContract and MindProcessor do not schedule or consume brokered grant-refresh sweeps", async () => {
+  expect(MindContract.consumes).not.toContain("events.iterate.com/secret/grants-refresh-due");
+  const calls: ItxExpression[] = [];
+  const background: Promise<unknown>[] = [];
+  const processor = new MindProcessor(
+    () =>
+      makeItx(async (expr) => {
+        calls.push(expr);
+        return null;
+      }),
+    () => ({
+      head: async () => null,
+      admitted: vi.fn(),
+      appendAsPlatform: vi.fn(),
+      bootstrapFromSeed: vi.fn(),
+    }),
+  );
+  const createdState: MindState = {
+    ...emptyState(),
+    creation: { status: "created", offset: 2 },
+  };
+  processor.processEvent({
+    event: { type: "events.iterate.com/mind/created", offset: 2 } as never,
+    state: createdState,
+    previousState: emptyState(),
+    delivery: { caughtUp: true } as never,
+    append: async () => [] as never,
+    runInBackground: (fn) => {
+      background.push(fn());
+    },
+    blockProcessorWhile: async () => {},
+  });
+  await Promise.all(background);
+  expect(calls).toEqual([["itx", "builtins", "processors", ["enable", "mind"]]]);
 });

@@ -69,9 +69,7 @@ export interface Door {
   fetch(request: Request): Promise<Response>;
   secret: SecretCall;
   listSecrets: SecretsService["listSecrets"];
-  cloud: SecretsService["cloud"];
   approveMeld: AuthService["approveMeld"];
-  refreshGrants: SecretsService["refreshGrants"];
   sendEmail(
     message: OutboundEmail,
     options?: { wait?: boolean; from?: string; byConfig?: boolean },
@@ -211,19 +209,11 @@ export type SecretRefusal = {
   facts: Facts;
 };
 
-export type GrantRefreshed =
-  | { path: string; outcome: "refreshed" | "fresh" }
-  | { path: string; outcome: "failed"; error: string; answerLost?: true };
-
-export type GrantsRefreshed = { grants: GrantRefreshed[]; next?: string };
-
 export type SecretDescription = {
   path: string;
   set: boolean;
   urls?: string[];
   refresh?: SecretRefresh["kind"];
-  cloud?: string;
-  cloudOrigin?: string;
   public?: Record<string, string>;
   placement?: "header" | "url";
   operations?: SecretOperation[];
@@ -282,8 +272,6 @@ export interface SecretsService {
   fetch(request: Request): Promise<Response>;
   secret: SecretCall;
   listSecrets(): Promise<SecretDescription[]>;
-  cloud(origin: string): Promise<{ origin: string; clients: string[] }>;
-  refreshGrants(after?: string): Promise<SecretAnswer<GrantsRefreshed>>;
   act(input: {
     text: string;
     from?: string;

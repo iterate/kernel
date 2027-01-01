@@ -3,14 +3,11 @@ import { releasedAnswer } from "iterate/lib";
 import { SECRET_FRAMES_HEADER, SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
 import type { SecretsService, SecretVerb, SecretVerbs } from "iterate/workers";
 import { INDEX, SET } from "./approvals-index.ts";
-import { cloudOffered } from "./cloud-client.ts";
 import type { Env } from "./env.ts";
-import { refreshBrokeredGrants } from "./grant-refresh.ts";
 import { relayFillingFrames } from "./frame-relay.ts";
 import { secretsResponse } from "./http.ts";
 import { actsGate, secretObject } from "./objects.ts";
 import { listSetSecrets } from "./secret-list.ts";
-import { cloudOriginOf } from "./secrets.ts";
 import { STACK_SECRET_PATHS } from "./stack-secrets.ts";
 import { waitingApprovals } from "./waiting.ts";
 
@@ -39,20 +36,6 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
         };
       },
     });
-  }
-
-  async cloud(origin: Parameters<SecretsService["cloud"]>[0]) {
-    return cloudOffered(cloudOriginOf(origin, "secrets.cloud"));
-  }
-
-  async refreshGrants(after?: Parameters<SecretsService["refreshGrants"]>[0]) {
-    return refreshBrokeredGrants(
-      {
-        set: () => this.listSecrets(),
-        refresh: (path) => releasedAnswer(secretObject(this.env, path).refreshGrant(path)),
-      },
-      after,
-    );
   }
 
   async act(input: Parameters<SecretsService["act"]>[0]) {

@@ -234,7 +234,7 @@ test("meld: PEER derives simple vs signed clientId from vault config and keeps p
   expect(providerUrl.searchParams.get("scope")).toBe("meld");
 });
 
-test("meld: PEER and programmatic: true reject invalid paths, overrides, cloud, anyoneWithLink, and bare programmatic", async () => {
+test("meld: PEER and programmatic: true reject invalid paths, overrides, removed client option, anyoneWithLink, and bare programmatic", async () => {
   const { secretOf } = harness();
   const cases: [string, Record<string, unknown>][] = [
     [MELD_PATH, { meld: true }],

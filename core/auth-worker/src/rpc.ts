@@ -1,5 +1,4 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { isMindId } from "iterate/signed";
 import type { AuthService } from "iterate/workers";
 import { approveMeld } from "./authorize.ts";
 import { isBlocked } from "./blocked.ts";
@@ -10,9 +9,8 @@ import { identityFactsDelivered, identityFactsToDeliver, identityLogResponse } f
 import { verifiedStatement } from "./keys.ts";
 import { isMember, isMemberSession, memberList } from "./members.ts";
 import { mindOfSignedRequest } from "./mind-fetch.ts";
-import { enrolledHere } from "./minds.ts";
 import { mindOfToken } from "./oauth.ts";
-import { signedByStack, signedDeliveryByStack } from "./stack-key.ts";
+import { signedByStack } from "./stack-key.ts";
 import { proposeStatement } from "./statement-drafts.ts";
 import { whoIs } from "./who-is.ts";
 
@@ -90,23 +88,5 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
 
   async approveMeld(request: string): Promise<void> {
     await approveMeld(this.env, request);
-  }
-}
-
-export class Deliveries extends WorkerEntrypoint<Env> {
-  async sign(input: Parameters<typeof signedDeliveryByStack>[1]) {
-    return signedDeliveryByStack(this.env, input);
-  }
-}
-
-export class Enrolments extends WorkerEntrypoint<Env> {
-  async enrolled(mind: string) {
-    return isMindId(mind) && enrolledHere(this.env, mind);
-  }
-}
-
-export class Melds extends WorkerEntrypoint<Env> {
-  async mindOfToken(token: string) {
-    return typeof token === "string" ? mindOfToken(this.env, token) : null;
   }
 }

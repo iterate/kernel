@@ -4,12 +4,12 @@ import type { ClientAuth } from "iterate/api";
 import { codedError } from "iterate/lib";
 import { base64url } from "iterate/signed";
 import { meldOAuthOptions } from "iterate/simple-identity";
-import type { CloudClient } from "./cloud-client.ts";
 import {
   clientAuthOf,
   clientSecretReferenceOf,
   type ClientSecretOf,
   isRecord,
+  normalizeTokenEndpoint,
   oauthTokenRequest,
   oauthTokensOf,
   originsOf,
@@ -40,14 +40,6 @@ export type NormalizedSecretOAuthOptions = {
   anyoneWithLink: boolean;
   straightToProvider?: true;
   programmatic?: true;
-  cloud?: {
-    name: string;
-    origin: string;
-    redirectUri: string;
-    install: boolean;
-    beginEndpoint?: string;
-    accounts?: string[];
-  };
 };
 
 export type AccountLookup = {
@@ -116,10 +108,15 @@ const MELD_OAUTH_KEYS = new Set(["meld", "urls", "next", "programmatic"]);
 export function normalizeSecretOAuth(
   given: unknown,
   nextOrigins: readonly string[] = [],
-  cloud: (CloudClient & { origin: string }) | null = null,
   meld?: { path: string; from: { controlPlaneHostname: string; identity?: "simple" } },
 ): NormalizedSecretOAuthOptions {
   if (!isRecord(given)) throw new Error("secrets.beginOAuth: options is an object");
+  for (const removed of ["client", "install", "platform"] as const)
+    if (given[removed] !== undefined)
+      throw codedError(
+        "INVALID_INPUT",
+        `secrets.beginOAuth: ${removed} is not supported; pass authorizationEndpoint, tokenEndpoint and clientId`,
+      );
   const isMeld = given.meld !== undefined;
   if (given.programmatic === true && !isMeld)
     throw codedError("INVALID_INPUT", "secrets.beginOAuth: programmatic requires a meld hostname");
@@ -128,7 +125,7 @@ export function normalizeSecretOAuth(
     const disallowed = Object.keys(given).filter(
       (key) => !MELD_OAUTH_KEYS.has(key) && given[key] !== undefined,
     );
-    if (cloud || disallowed.length)
+    if (disallowed.length)
       throw codedError(
         "INVALID_INPUT",
         `secrets.beginOAuth: with a meld hostname, only urls, next and programmatic may be passed`,
@@ -148,54 +145,22 @@ export function normalizeSecretOAuth(
       ...(given.programmatic === true && { programmatic: true }),
     };
   }
-  const install = given.install === true;
-  const asked = cloud && isRecord(given.client) ? given.client.accounts : undefined;
-  const accounts = (Array.isArray(asked) ? asked : []).filter(
-    (each): each is string => typeof each === "string" && /^[A-Za-z0-9-]{1,39}$/.test(each),
+  const options: Record<string, unknown> = ofMeld || given;
+  const tokenEndpointHref = normalizeTokenEndpoint(
+    options.tokenEndpoint,
+    "secrets.beginOAuth: tokenEndpoint",
   );
-  if (
-    asked !== undefined &&
-    !(Array.isArray(asked) && asked.length <= 20 && accounts.length === asked.length)
-  )
+  const tokenEndpoint = new URL(tokenEndpointHref);
+  const authorizationEndpoint = new URL(String(options.authorizationEndpoint));
+  if (authorizationEndpoint.protocol !== "https:")
+    throw new Error("secrets.beginOAuth: authorizationEndpoint must be an https URL");
+  if (authorizationEndpoint.username || authorizationEndpoint.password)
     throw codedError(
       "INVALID_INPUT",
-      "secrets.beginOAuth: client.accounts is a list of account names at the provider, 20 at most",
+      "secrets.beginOAuth: authorizationEndpoint carries no user or password",
     );
-  const said = [
-    "authorizationEndpoint",
-    "tokenEndpoint",
-    "clientId",
-    "clientSecret",
-    "urls",
-  ].filter((key) => cloud && given[key] !== undefined);
-  if (said.length || (cloud && install && !cloud.installUrl))
-    throw codedError(
-      "INVALID_INPUT",
-      said.length
-        ? `secrets.beginOAuth: with a Cloud client, ${said.join(", ")} is the Cloud's to say`
-        : `secrets.beginOAuth: the Cloud's client ${cloud?.name} has no install page`,
-    );
-  const ofCloud = cloud && {
-    ...given,
-    authorizationEndpoint: install ? cloud.installUrl : cloud.authorizationEndpoint,
-    tokenEndpoint: cloud.tokenEndpoint,
-    clientId: cloud.clientId,
-    urls: cloud.urls,
-    scope: given.scope ?? cloud.scopes?.join(" "),
-  };
-  const options: Record<string, unknown> = ofMeld || ofCloud || given;
-  const endpoint = (key: "authorizationEndpoint" | "tokenEndpoint") => {
-    const url = new URL(String(options[key]));
-    if (url.protocol !== "https:")
-      throw new Error(`secrets.beginOAuth: ${key} must be an https URL`);
-    if (url.username || url.password)
-      throw codedError("INVALID_INPUT", `secrets.beginOAuth: ${key} carries no user or password`);
-    return url;
-  };
-  const tokenEndpoint = endpoint("tokenEndpoint");
-  const authorizationEndpoint = endpoint("authorizationEndpoint");
   const temporary = options.temporary === true;
-  if (temporary && (cloud || options.clientSecret || options.clientAuth !== "none"))
+  if (temporary && (options.clientSecret || options.clientAuth !== "none"))
     throw codedError("INVALID_INPUT", "Temporary OAuth requires a public client with clientAuth: none");
   let loopbackRedirectUri: string | undefined;
   if (options.loopbackRedirectUri !== undefined) {
@@ -209,12 +174,10 @@ export function normalizeSecretOAuth(
   if (typeof options.clientId !== "string" || !options.clientId)
     throw new Error("secrets.beginOAuth: clientId is required");
   const urls = options.urls === undefined ? [tokenEndpoint.origin] : originsOf(options.urls);
-  if (!cloud && !urls.includes(tokenEndpoint.origin))
-    throw new Error(
-      `secrets.beginOAuth: tokenEndpoint ${tokenEndpoint.origin} is outside the pin ${urls.join(", ")} — the tokens only ever go toward a pinned host`,
-    );
+  if (urls.length === 0)
+    throw codedError("INVALID_INPUT", "secrets.beginOAuth: urls must name at least one origin");
   const account = accountLookupOf(options.account, urls);
-  const grantedWithin = grantedWithinOf(options.grantedWithin, options.scope, Boolean(cloud));
+  const grantedWithin = grantedWithinOf(options.grantedWithin, options.scope);
   const revocationEndpoint = revocationEndpointOf(options.revocationEndpoint, tokenEndpoint.origin);
   if (temporary && !revocationEndpoint)
     throw codedError("INVALID_INPUT", "Temporary OAuth requires a revocation endpoint");
@@ -224,7 +187,7 @@ export function normalizeSecretOAuth(
       "INVALID_INPUT",
       "secrets.beginOAuth: expectAccount is the account's id, a string",
     );
-  if (expectAccount && !account && !cloud)
+  if (expectAccount && !account)
     throw codedError(
       "INVALID_INPUT",
       "secrets.beginOAuth: expectAccount needs account, the endpoint that names the account of the new tokens",
@@ -239,11 +202,11 @@ export function normalizeSecretOAuth(
       "INVALID_INPUT",
       "secrets.beginOAuth: clientId is the client ID itself, never a getSecret placeholder: it is no secret, and it goes into the authorize URL",
     );
-  const normalized: NormalizedSecretOAuthOptions = {
+  return {
     authorizationEndpoint: authorizationEndpoint.href,
     ...(temporary && { temporary: true }),
     ...(loopbackRedirectUri && { loopbackRedirectUri }),
-    tokenEndpoint: tokenEndpoint.href,
+    tokenEndpoint: tokenEndpointHref,
     clientId: String(options.clientId),
     clientSecret,
     clientAuth: clientAuthOf(options.clientAuth),
@@ -259,18 +222,7 @@ export function normalizeSecretOAuth(
     anyoneWithLink: options.anyoneWithLink === true,
     ...(options.straightToProvider === true && { straightToProvider: true }),
     ...(options.programmatic === true && { programmatic: true }),
-    ...(cloud && {
-      cloud: {
-        name: cloud.name,
-        origin: cloud.origin,
-        redirectUri: cloud.redirectUri,
-        install,
-        beginEndpoint: cloud.beginEndpoint,
-        ...(accounts.length > 0 && { accounts }),
-      },
-    }),
   };
-  return normalized;
 }
 
 const AccountLookupInput = v.object({
@@ -287,9 +239,9 @@ const AccountLookupInput = v.object({
 
 const SCOPE_NAME = /^[^\s,]{1,200}$/;
 
-function grantedWithinOf(value: unknown, scope: unknown, client: boolean): string[] | undefined {
+function grantedWithinOf(value: unknown, scope: unknown): string[] | undefined {
   if (value === undefined) return undefined;
-  const within = [...new Set(scopeListOf(value, client))];
+  const within = [...new Set(scopeListOf(value))];
   const outside = (typeof scope === "string" ? scope.split(/\s+/) : [])
     .filter(Boolean)
     .filter((each) => !within.includes(each));
@@ -301,9 +253,8 @@ function grantedWithinOf(value: unknown, scope: unknown, client: boolean): strin
   return within;
 }
 
-function scopeListOf(value: unknown, client: boolean): string[] {
+function scopeListOf(value: unknown): string[] {
   if (
-    client ||
     !Array.isArray(value) ||
     value.length === 0 ||
     value.length > 1000 ||
@@ -311,9 +262,7 @@ function scopeListOf(value: unknown, client: boolean): string[] {
   )
     throw codedError(
       "INVALID_INPUT",
-      client
-        ? "secrets.beginOAuth: grantedWithin is for a client of your own (clientId)"
-        : "secrets.beginOAuth: grantedWithin is a list of scope names, 1 to 1000",
+      "secrets.beginOAuth: grantedWithin is a list of scope names, 1 to 1000",
     );
   return value;
 }
@@ -400,18 +349,16 @@ export async function beginSecretOAuth(
 ): Promise<{ pending: PendingSecretOAuth; authorizationUrl: string }> {
   const codeVerifier = oauth.generateRandomCodeVerifier();
   const url = new URL(options.authorizationEndpoint);
-  const params: Record<string, string | undefined> = options.cloud?.install
-    ? { ...options.extra, state: attempt.state }
-    : {
-        ...options.extra,
-        response_type: "code",
-        client_id: options.clientId,
-        redirect_uri: attempt.redirectUri,
-        state: attempt.state,
-        code_challenge: await oauth.calculatePKCECodeChallenge(codeVerifier),
-        code_challenge_method: "S256",
-        scope: options.scope,
-      };
+  const params: Record<string, string | undefined> = {
+    ...options.extra,
+    response_type: "code",
+    client_id: options.clientId,
+    redirect_uri: attempt.redirectUri,
+    state: attempt.state,
+    code_challenge: await oauth.calculatePKCECodeChallenge(codeVerifier),
+    code_challenge_method: "S256",
+    scope: options.scope,
+  };
   for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
   return {
     pending: {
@@ -430,10 +377,8 @@ export async function completeSecretOAuth(
   code: string,
   fetchFn: (request: Request) => Promise<Response>,
   clientSecretOf: ClientSecretOf,
-  cloudProof = "",
 ): Promise<SecretRecord> {
   const { options } = pending;
-  const { cloud } = options;
   const resource =
     options.extra.resource ||
     new URL(options.authorizationEndpoint).searchParams.get("resource") ||
@@ -447,12 +392,9 @@ export async function completeSecretOAuth(
       params: {
         grant_type: "authorization_code",
         code,
-        ...(!cloud?.install && {
-          redirect_uri: pending.redirectUri,
-          code_verifier: pending.codeVerifier,
-        }),
+        redirect_uri: pending.redirectUri,
+        code_verifier: pending.codeVerifier,
         resource,
-        ...(cloud && { cloud_proof: cloudProof }),
       },
     }),
   );
@@ -461,8 +403,7 @@ export async function completeSecretOAuth(
     kind: "oauth-refresh-token" as const,
     tokenEndpoint: options.tokenEndpoint,
     clientAuth: options.clientAuth,
-    resource,
-    ...(cloud && { client: { cloud: cloud.name, origin: cloud.origin } }),
+    ...(resource && { resource }),
   };
   return {
     material: {

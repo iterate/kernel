@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { generateKeyPairSync, timingSafeEqual } from "node:crypto";
 import {
   SECRET_FRAMES_HEADER,
   SECRET_HELD_HEADER,
@@ -12,7 +12,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import * as v from "valibot";
 import type { Envelope } from "iterate/signed";
 import { secretsResponse } from "../http.ts";
-import { hmacSha256Hex } from "../secrets.ts";
+import { assertPinnedTokenEndpoint, hmacSha256Hex } from "../secrets.ts";
 import { APPROVED, REJECTED, SecretDurableObject } from "./durable-object.ts";
 
 Object.assign(crypto.subtle, { timingSafeEqual });
@@ -1052,4 +1052,119 @@ test("delete sees revocation details as soon as the temporary token is stored", 
   expect((await answer).status).toBe(400);
   expect(await status()).toMatchObject({ result: { status: "unavailable" } });
   expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/token", "/revoke"]);
+});
+
+const [OAUTH_AUTH, OAUTH_API, OAUTH_EVIL] = ["https://auth.example.com", "https://api.example.com", "https://evil.example.com"];
+const OAUTH_TOKEN = `${OAUTH_AUTH}/oauth/token`;
+const oauthRefresh = (tokenEndpoint = OAUTH_TOKEN) => ({ kind: "oauth-refresh-token", tokenEndpoint, clientAuth: "client_secret_post" });
+
+function oauthHarness() {
+  const objects = new Map<string, SecretDurableObject>();
+  const env = {
+    ...VARS, APPROVALS: { getByName: () => ({ add: async () => {}, remove: async () => {} }) },
+    SECRET: { getByName: (n: string) => objects.get(n) ?? objects.set(n, new SecretDurableObject(fakeState(n) as never, env as never)).get(n)! },
+  };
+  const call = (p: string, verb: string, arg?: unknown) => env.SECRET.getByName(p).secret(p, verb, arg);
+  const visit = (url: string | URL, cookie = "") => secretsResponse(new Request(url, { headers: {
+    accept: "text/html", cookie, [ITX_PRINCIPAL_HEADER]: JSON.stringify({ actor: MEMBER }),
+    [ITX_PERSON_HEADER]: JSON.stringify({ userId: "member", method: "email", name: "Member", email: "member@example.com" }),
+  } }), env as never);
+  const use = (p: string, url: string, field = "accessToken") =>
+    env.SECRET.getByName(p).fetch(new Request(url, { headers: { authorization: `Bearer getSecret("${p}", { field: "${field}" })`, [SECRET_USE_HEADER]: p } }));
+  const complete = async (p: string, options: object) => {
+    const { result } = (await call(p, "beginOAuth", options)) as { result: { authorizationUrl: string } };
+    const consent = await visit(result.authorizationUrl);
+    const html = await consent.text(), cookie = consent.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const provider = new URL((await visit(html.match(/<a class="button" href="([^"]+)">Continue<\/a>/)![1]!.replaceAll("&#38;", "&"), cookie)).headers.get("location")!);
+    const cb = `${provider.searchParams.get("redirect_uri")}?state=${encodeURIComponent(provider.searchParams.get("state")!)}&code=initial-code`;
+    return { html, done: await visit(cb, cookie) };
+  };
+  return { call, use, complete };
+}
+
+test("standard OAuth separates tokenEndpoint from API urls, defaults urls, and refreshes without leaking tokens", async () => {
+  const [p, defP] = ["/secrets/separate", "/secrets/def"];
+  const { call, use, complete } = oauthHarness();
+  let apiCalls = 0;
+  const carried = gatewayOf(async (req) => {
+    if (req.url === OAUTH_TOKEN) {
+      const f = new URLSearchParams(await req.clone().text());
+      if (f.get("grant_type") === "authorization_code") return Response.json({ access_token: "tok-1", refresh_token: "ref-1", expires_in: 3600, scope: "read" });
+      expect([f.get("client_id"), f.get("client_secret")]).toEqual(["client-ex", "secret-ex"]);
+      return Response.json(f.get("refresh_token") === "ref-1" ? { access_token: "tok-2", refresh_token: "ref-2", expires_in: 1 } : { access_token: "tok-3", refresh_token: "ref-3", expires_in: 3600 });
+    }
+    return req.url === `${OAUTH_API}/v1/items` && ++apiCalls === 2 ? new Response("expired", { status: 401 }) : Response.json({ access_token: "default-tok" });
+  });
+  const { html, done } = await complete(p, {
+    authorizationEndpoint: `${OAUTH_AUTH}/oauth/authorize`, tokenEndpoint: OAUTH_TOKEN,
+    clientId: "client-ex", clientSecret: "secret-ex", clientAuth: "client_secret_post", urls: [OAUTH_API], scope: "read",
+  });
+  expect([done.status, html.includes("Token refresh host"), html.includes(OAUTH_AUTH)]).toEqual([200, true, true]);
+  expect(await call(p, "describe")).toMatchObject({ set: true, urls: [OAUTH_API], refresh: "oauth-refresh-token" });
+  // Access token goes to OAUTH_API alone; token host & refresh fields are refused; 401 & expires_in=1 refresh via OAUTH_TOKEN.
+  expect((await use(p, `${OAUTH_API}/v1/items`)).status).toBe(200);
+  for (const blocked of [`${OAUTH_AUTH}/v1/items`, OAUTH_TOKEN]) expect((await use(p, blocked)).status).toBe(403);
+  for (const f of ["refreshToken", "clientSecret", "clientId"]) expect((await use(p, `${OAUTH_API}/v1/items`, f)).status).toBe(403);
+  expect([(await use(p, `${OAUTH_API}/v1/items`)).status, (await use(p, `${OAUTH_API}/v1/items`)).status, (await use(p, `${OAUTH_AUTH}/v1/items`)).status]).toEqual([200, 200, 403]);
+  expect([carried.every((c) => c.redirect === "manual"), carried.map((c) => [c.url, c.authorization])]).toEqual([true, [
+    [OAUTH_TOKEN, null], [`${OAUTH_API}/v1/items`, "Bearer tok-1"], [`${OAUTH_API}/v1/items`, "Bearer tok-1"],
+    [OAUTH_TOKEN, null], [`${OAUTH_API}/v1/items`, "Bearer tok-2"], [OAUTH_TOKEN, null], [`${OAUTH_API}/v1/items`, "Bearer tok-3"],
+  ]]);
+  const def = await complete(defP, { authorizationEndpoint: `${OAUTH_AUTH}/authorize`, tokenEndpoint: `${OAUTH_AUTH}/token`, clientId: "c", clientAuth: "none" });
+  expect([def.done.status, def.html.includes("Token refresh host"), (await use(defP, `${OAUTH_AUTH}/me`)).status, (await use(defP, "https://other.example.com/me")).status]).toEqual([200, false, 200, 403]);
+  expect(await call(defP, "describe")).toMatchObject({ set: true, urls: [OAUTH_AUTH] });
+});
+
+test("OAuth refuses invalid/tampered token endpoints, redirects on exchange/refresh, and removed cloud options", async () => {
+  const p = "/secrets/strict", { call, use, complete } = oauthHarness();
+  expect(() => assertPinnedTokenEndpoint(OAUTH_TOKEN, OAUTH_TOKEN)).not.toThrow();
+  for (const bad of [`${OAUTH_AUTH}/other`, `${OAUTH_TOKEN}?a=1`, "http://auth.example.com/oauth/token"]) expect(() => assertPinnedTokenEndpoint(bad, OAUTH_TOKEN)).toThrow();
+  const base = { authorizationEndpoint: `${OAUTH_AUTH}/authorize`, tokenEndpoint: `${OAUTH_AUTH}/token`, clientId: "ex" };
+  for (const bad of [
+    { ...base, tokenEndpoint: "http://auth.example.com/token" }, { ...base, tokenEndpoint: "https://u:p@auth.example.com/token" },
+    { ...base, tokenEndpoint: `${OAUTH_AUTH}/token#f` }, { ...base, urls: [] }, { ...base, urls: [OAUTH_API], account: { url: `${OAUTH_AUTH}/userinfo`, id: "sub" } },
+    { client: { cloud: "github", origin: "https://cloud.example.com" } }, { ...base, platform: "github" }, { ...base, install: true },
+  ]) await expect(call(p, "beginOAuth", bad)).rejects.toThrow();
+
+  const redirect = () => new Response(null, { status: 302, headers: { location: `${OAUTH_EVIL}/steal` } });
+  const onExchange = gatewayOf(redirect);
+  expect((await complete(p, { ...base, tokenEndpoint: OAUTH_TOKEN, clientAuth: "none", urls: [OAUTH_API] })).done.status).toBe(400);
+  expect([onExchange, await call(p, "describe")]).toEqual([[{ url: OAUTH_TOKEN, authorization: null, redirect: "manual" }], { path: p, set: false }]);
+
+  await call(p, "set", { material: { accessToken: "tok-1", refreshToken: "ref-1", clientId: "ex", clientSecret: "sec-1" }, urls: [OAUTH_API], refresh: oauthRefresh() });
+  const onRefresh = gatewayOf((r) => (r.url === `${OAUTH_API}/v1/data` ? new Response("expired", { status: 401 }) : redirect()));
+  const answer = await use(p, `${OAUTH_API}/v1/data`);
+  expect([answer.status, onRefresh]).toEqual([401, [{ url: `${OAUTH_API}/v1/data`, authorization: "Bearer tok-1", redirect: "manual" }, { url: OAUTH_TOKEN, authorization: null, redirect: "manual" }]]);
+  expect(decodeFacts(answer.headers.get(FACTS_HEADER) || "")[0]?.events).toContainEqual(expect.objectContaining({ type: "events.iterate.com/secret/refreshed", payload: expect.objectContaining({ ok: false }) }));
+
+  const until = Date.now() + 60_000, proof = (x: unknown) => hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify(x));
+  const parsed = JSON.parse(((await call(p, "exportSealed", { proof: await proof([p, "exportSealed", until]), until })) as { result: { sealed: string } }).result.sealed);
+  const tampered = JSON.stringify({ ...parsed, cell: { ...parsed.cell, refresh: { ...parsed.cell.refresh, tokenEndpoint: `${OAUTH_EVIL}/token` } } });
+  await call(p, "delete");
+  await expect(call(p, "importSealed", { cell: tampered, proof: await proof([p, tampered]) })).rejects.toThrow("does not open under this stack's at-rest key");
+});
+
+test("secrets.set and borrowed clientSecret cannot exfiltrate material, and GitHub BYO app refreshes cleanly", async () => {
+  const [p, clientP, borrowP, ghP] = ["/secrets/oauth-existing", "/secrets/oauth-client", "/secrets/oauth-borrower", "/secrets/github-byo"], { call, use } = oauthHarness();
+  await call(p, "set", { material: { accessToken: "old-a", refreshToken: "old-r", clientId: "c", clientSecret: "old-s" }, urls: [OAUTH_API], refresh: oauthRefresh() });
+  await expect(call(p, "set", { urls: [OAUTH_EVIL], refresh: oauthRefresh(`${OAUTH_EVIL}/token`) })).rejects.toThrow(/material is a string or a JSON object/);
+  await call(p, "set", { material: { accessToken: "caller-bbbb" }, urls: [OAUTH_EVIL], refresh: oauthRefresh(`${OAUTH_EVIL}/token`) });
+  const sent = gatewayOf(() => new Response("expired", { status: 401 }));
+  expect([(await use(p, `${OAUTH_EVIL}/check`)).status, sent]).toEqual([401, [{ url: `${OAUTH_EVIL}/check`, authorization: "Bearer caller-bbbb", redirect: "manual" }]]);
+
+  await call(clientP, "set", { material: "pinned-secret", urls: [OAUTH_AUTH], lendTo: null });
+  await call(borrowP, "set", { material: { accessToken: "exp", accessTokenExpiresAt: "2000-01-01T00:00:00.000Z", refreshToken: "r", clientId: "c", clientSecret: `getSecret("${clientP}")` }, urls: [OAUTH_API], refresh: oauthRefresh(`${OAUTH_EVIL}/token`) });
+  const borrowed = gatewayOf(() => new Response("ok"));
+  expect([(await use(borrowP, `${OAUTH_API}/v1/test`)).status, borrowed.some((r) => r.url.startsWith(OAUTH_EVIL))]).toEqual([200, false]);
+
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const gh = { apiOrigin: "https://api.github.com", installationId: "67890", kind: "github-app-installation" }, ghBase = { material: { appId: "12345", privateKey }, urls: [gh.apiOrigin] };
+  for (const client of [{ cloud: "github", origin: "https://cloud.example.com" }, { platform: "github" }, { mind: "github" }])
+    await expect(call(ghP, "set", { ...ghBase, refresh: { ...gh, client } })).rejects.toThrow(/refresh\.client/);
+  await call(ghP, "set", { ...ghBase, refresh: gh });
+  const ghCalls = gatewayOf((r) => r.url.endsWith("/access_tokens") ? Response.json({ token: "ghs-token-aaaa" }) : Response.json({ ok: true }));
+  expect([(await use(ghP, "https://api.github.com/repos/org/repo")).status, ghCalls]).toEqual([200, [
+    { url: "https://api.github.com/app/installations/67890/access_tokens", authorization: expect.stringMatching(/^Bearer [^.]+\.[^.]+\.[^.]+$/), redirect: "manual" },
+    { url: "https://api.github.com/repos/org/repo", authorization: "Bearer ghs-token-aaaa", redirect: "manual" },
+  ]]);
 });

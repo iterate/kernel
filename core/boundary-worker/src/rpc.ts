@@ -156,16 +156,8 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.SECRETS.listSecrets();
   }
 
-  async cloud(origin: Parameters<DoorService["cloud"]>[0]) {
-    return this.env.SECRETS.cloud(origin);
-  }
-
   approveMeld(request: string) {
     return this.env.AUTH.approveMeld(request);
-  }
-
-  async refreshGrants(after?: string) {
-    return this.env.SECRETS.refreshGrants(after);
   }
 
   async setActRules(input: Parameters<DoorService["setActRules"]>[0]) {
@@ -249,7 +241,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.AUTH.proposeStatement(input);
   }
 
-  // Never without `mind`: an untargeted statement speaks as this mind to Iterate Cloud.
+  // Always require an explicit target mind on signed statements.
   async signForMind(input: Parameters<DoorService["signForMind"]>[0]) {
     if (!input?.mind) throw codedError("INVALID_INPUT", "signForMind names the mind it is for");
     return this.env.AUTH.sign(input);

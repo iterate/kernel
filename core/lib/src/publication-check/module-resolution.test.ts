@@ -20,3 +20,28 @@ test("a main module the source does not hold is refused with INVALID_INPUT", asy
   expect(errorCode(refused)).toBe("INVALID_INPUT");
   expect(String(refused)).toContain('no module "apps/docs/processors/classes.ts"');
 });
+
+test("Node-compatible packages use native builtins in transitive imports", async () => {
+  const resolved = await resolveModules(
+    {
+      "package.json": JSON.stringify({
+        main: "worker.ts",
+        compatibilityFlags: ["nodejs_compat"],
+        dependencies: { example: "1.0.0" },
+      }),
+      "worker.ts": 'export { verify } from "example";',
+    },
+    {
+      where: "facet",
+      platform: { modules: {}, imports: {} } as never,
+      store: { get: async () => null, put: async () => {} },
+      fetch: async (input) => {
+        expect(new URL(String(input)).searchParams.get("target")).toBe("node");
+        return new Response('export { verify } from "node:crypto";', {
+          headers: { "content-type": "text/javascript" },
+        });
+      },
+    },
+  );
+  expect(resolved.modules["node_modules/example.js"]).toContain("node:crypto");
+});

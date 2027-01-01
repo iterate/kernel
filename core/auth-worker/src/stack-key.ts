@@ -15,7 +15,6 @@ import {
 import type { AuthService } from "iterate/workers";
 import { configOf, type Env } from "./env.ts";
 import { identityOf } from "./identity.ts";
-import { canonicalPath } from "./key-rules.ts";
 
 const ML_DSA_65 = { name: "ML-DSA-65" } as const;
 // TS lib lacks ML-DSA raw-public/raw-seed formats; runtime receives these strings.
@@ -145,31 +144,4 @@ async function mindIdAt(hostname: string): Promise<string> {
   const published = await publishedMindOf(hostname, (request) => fetch(request));
   if ("why" in published) throw new Error(`${hostname} gave no identity: ${published.why}`);
   return published.expected;
-}
-
-const DELIVERY_PATH = /^\/integrations\/[^/]+\/[^/]+$/;
-
-export async function signedDeliveryByStack(
-  env: Env,
-  input: {
-    mind: string;
-    path: string;
-    type: string;
-    payload?: Record<string, unknown>;
-    about?: string[];
-    expiresInSeconds?: number;
-  },
-): Promise<Envelope> {
-  const { mind, path, type, payload, about, expiresInSeconds } = input;
-  if (!mind) throw codedError("INVALID_INPUT", "a delivery names the mind it is for");
-  if (!DELIVERY_PATH.test(path) || !canonicalPath(path))
-    throw codedError("INVALID_INPUT", "a delivery's path is /integrations/<provider>/<account>");
-  return signedByStack(env, {
-    mind,
-    path: `/minds/${configOf(env).mindId}${path}`,
-    type,
-    payload,
-    about,
-    expiresInSeconds,
-  });
 }

@@ -152,10 +152,6 @@ export const MindContract = defineProcessorContract({
         }),
       }),
     },
-    "events.iterate.com/secret/grants-refresh-due": {
-      description: "Scheduled daily trigger to refresh brokered secret grants.",
-      payloadSchema: v.object({}),
-    },
   },
   processorDeps: [RepoFactsCatalog, CoreEventCatalog],
   consumes: [
@@ -173,7 +169,6 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/publication-requested",
     "events.iterate.com/mind/worker-updated",
     "events.iterate.com/mind/worker-update-failed",
-    "events.iterate.com/secret/grants-refresh-due",
   ],
   emits: [
     "events.iterate.com/mind/create-requested",

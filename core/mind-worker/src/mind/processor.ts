@@ -1,4 +1,3 @@
-import type { ScheduledAppend } from "iterate/api";
 import type { ItxExpression } from "iterate/expression";
 import { errorCode } from "iterate/lib";
 import { identitiesAfterAccepted, identitiesAfterRefused } from "iterate/mind-identity-log";
@@ -78,11 +77,6 @@ type PublicationAttempt =
   | { kind: "refused"; error: string; superseded?: true }
   | { kind: "behind"; error: string };
 
-const GRANT_REFRESH = "grant-refresh";
-const GRANT_REFRESH_DUE = "events.iterate.com/secret/grants-refresh-due";
-const GRANT_REFRESH_EVERY_MS = 24 * 60 * 60_000;
-const GRANT_REFRESH_LOOK_EVERY_MS = 60 * 60_000;
-
 export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<typeof MindContract>> {
   readonly contract = MindContract;
 
@@ -101,7 +95,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   #repoMade = new Set<string>();
   #cloneTried = new Set<string>();
   #ownRowMatched = false;
-  #grantRefreshLookedAt = 0;
   #unpublished: MindState["unpublishedCommits"] = [];
   #handledThrough = 0;
   #publishing = false;
@@ -223,7 +216,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   }
 
   override processEvent({
-    event,
     state,
     delivery,
     append,
@@ -235,12 +227,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   >): undefined {
     this.#newestState = state;
     if (!delivery.caughtUp) return;
-    if (event?.type === GRANT_REFRESH_DUE) {
-      runInBackground(async () => {
-        using itx = this.getItx();
-        await itx.invoke(["itx", "builtins", "secrets", ["refreshGrants"]]);
-      });
-    }
     this.#unpublished = state.unpublishedCommits;
     this.#owedChanged?.();
     const publisher = this.publisher();
@@ -279,7 +265,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       this.#ownRowMatched = true;
       runInBackground(() => this.#matchOwnRow());
     }
-    if (state.creation?.status === "created") runInBackground(() => this.#armGrantRefresh());
     if (state.creation?.status === "failed") {
       const wait = CREATION_RETRY_WAITS_MS[this.#creationRetries];
       if (wait === undefined || this.#creationRetryWaits) return;
@@ -418,52 +403,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         event: "mind.own-row-not-matched",
         namespace: "mind",
         message: "the root's own subscription row was not compared with the contract's event types",
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  async #armGrantRefresh(): Promise<void> {
-    if (Date.now() - this.#grantRefreshLookedAt < GRANT_REFRESH_LOOK_EVERY_MS) return;
-    this.#grantRefreshLookedAt = Date.now();
-    try {
-      const call = async (...steps: ItxExpression) => {
-        using itx = this.getItx();
-        return await itx.invoke(["itx", "builtins", ...steps]);
-      };
-      if (await call("subscriptions", ["get", GRANT_REFRESH]))
-        await call([
-          "append",
-          {
-            type: "events.iterate.com/itx/subscription-configured",
-            payload: { name: GRANT_REFRESH, target: null },
-          },
-        ]);
-      const schedule = (await call("schedules", ["get", GRANT_REFRESH])) as ScheduledAppend | null;
-      if (!schedule || schedule.failure) {
-        await call("schedules", [
-          "set",
-          {
-            key: GRANT_REFRESH,
-            when: schedule?.when || { everyMs: GRANT_REFRESH_EVERY_MS },
-            events: schedule?.events || [{ type: GRANT_REFRESH_DUE, payload: {} }],
-          },
-        ]);
-        if (schedule?.failure)
-          console.info({
-            event: "mind.grant-refresh-schedule-set-again",
-            namespace: "mind",
-            message: "the schedule that refreshes the persons' grants was parked by a failed fire",
-            error: schedule.failure.error,
-            failedAtOffset: schedule.failure.offset,
-          });
-      }
-    } catch (error) {
-      this.#grantRefreshLookedAt = 0;
-      console.info({
-        event: "mind.grant-refresh-not-armed",
-        namespace: "mind",
-        message: "the root did not get the schedule that refreshes the persons' grants",
         error: error instanceof Error ? error.message : String(error),
       });
     }

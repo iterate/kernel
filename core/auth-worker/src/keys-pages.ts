@@ -2,13 +2,10 @@ import { base64url, fromBase64url, keyIdOf, STACK_KEY_PATH } from "iterate/signe
 import { type AccountFact, AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { type Session, sessionOf } from "./cookies.ts";
-import { cloudKeyRefusal } from "./cloud-key.ts";
 import { confirmsWithoutPasskey } from "./dev-mind.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import {
   allowsExactly,
-  CLOUD_ACTOR,
-  cloudPlainly,
   enrolPayloadOf,
   honouredNext,
   type LendingKey,
@@ -92,7 +89,6 @@ type KeyRow = {
   actor: string | null;
   paths: string | null;
   provide: string | null;
-  origin: string | null;
   label: string;
   format: string;
   credential_id: string | null;
@@ -130,9 +126,8 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
       paths: JSON.parse(key.paths || "[]") as string[],
       provide: key.provide || undefined,
     });
-    const published = key.origin ? `, published by ${text(new URL(key.origin).host)}` : "";
     const what = key.actor
-      ? `service key for ${text(key.actor)}${published}: can ${text(scope)}`
+      ? `service key for ${text(key.actor)}: can ${text(scope)}`
       : key.format === "webauthn"
         ? "passkey"
         : text(key.format);
@@ -445,8 +440,6 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
   if (!key) return errorPage("The service's key is not one this mind can use.", 400);
   const held = await nameHeldByAnotherKey(env, key, ask);
   if (held) return held;
-  const notPublished = ask.cloud && (await cloudKeyRefusal(ask.cloud, ask.publicKey));
-  if (notPublished) return errorPage(notPublished, 400);
   const next = honouredNext(url.searchParams.get("next"), config);
   const hidden = (name: string, value: string) =>
     `<input type="hidden" name="${name}" value="${text(value)}">`;
@@ -456,19 +449,8 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
     note: row.note && statementHtml(row.note),
     help: row.help,
   }));
-  const cloud = ask.cloud ? cloudPlainly(ask.cloud, mind) : null;
-  const opening = cloud
-    ? `<h1>${text(cloud.heading)}</h1>
-      <p>${text(cloud.can)}</p>
-      <p><strong>${text(cloud.recognise)}</strong></p>`
-    : `<h1>Add a service key</h1>
-      <p>${text(scopePlainly(ask))}</p>`;
-  // every part of the Cloud's statement is checked or plain
-  const fromLink = cloud
-    ? ""
-    : ` &middot; <span class="${PART_CLASS.link}">from the link</span> not checked by anyone`;
   return page({
-    title: cloud ? cloud.heading : "Add a service key",
+    title: "Add a service key",
     wide: true,
     style: `
 .part-checked, .part-link, .part-you { padding: 0.0625rem 0.3125rem; border-radius: calc(var(--radius) - 4px); overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -476,11 +458,12 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
 .part-link { border: 1px dashed color-mix(in oklab, var(--warning) 75%, transparent); background: color-mix(in oklab, var(--warning) 8%, transparent); }
 .part-you { background: color-mix(in oklab, var(--foreground) 8%, transparent); }
 .legend { font-size: 0.8125rem; line-height: 1.9; }`,
-    body: `${opening}
+    body: `<h1>Add a service key</h1>
+      <p>${text(scopePlainly(ask))}</p>
       ${factsTable(rows)}
-      <p class="muted legend"><span class="${PART_CLASS.checked}">checked</span> checked by this mind${fromLink}</p>
+      <p class="muted legend"><span class="${PART_CLASS.checked}">checked</span> checked by this mind &middot; <span class="${PART_CLASS.link}">from the link</span> not checked by anyone</p>
       <form method="post" action="${ENROL_PATH}" class="actions" data-enrol="${text(JSON.stringify(enrolPayloadOf(key, ask)))}">
-        ${hidden("actor", ask.actor)}${hidden("label", ask.label)}${hidden("publicKey", ask.publicKey)}${hidden("paths", ask.paths.join(","))}${ask.provide ? hidden("provide", ask.provide) : ""}${ask.cloud ? hidden("cloud", ask.cloud) : ""}${next ? hidden("next", next) : ""}
+        ${hidden("actor", ask.actor)}${hidden("label", ask.label)}${hidden("publicKey", ask.publicKey)}${hidden("paths", ask.paths.join(","))}${ask.provide ? hidden("provide", ask.provide) : ""}${next ? hidden("next", next) : ""}
         ${hidden("decision", "cancel")}${hidden("signed", "")}
         <button type="submit" data-allow>Sign with passkey</button>
         <button type="submit" class="link">Cancel</button>
@@ -539,16 +522,13 @@ async function serviceKeyAnswered(env: Env, request: Request, session: Session):
       "No key was added: the signed statement is for another key, or for another reach.",
       403,
     );
-  // read again at the press: the Cloud may have changed its key since the page was shown
-  const notPublished = ask.cloud && (await cloudKeyRefusal(ask.cloud, ask.publicKey));
-  if (notPublished) return errorPage(notPublished, 400);
   const at = Date.now();
   const { meta } = await env.DB.prepare(
-    `insert into keys (id, actor, paths, public_key, format, label, added_via, added_by, added_at, provide, origin)
-     values (?1, ?2, ?3, ?4, 'p256', ?5, 'enrol-page', ?6, ?7, ?8, ?9)
+    `insert into keys (id, actor, paths, public_key, format, label, added_via, added_by, added_at, provide)
+     values (?1, ?2, ?3, ?4, 'p256', ?5, 'enrol-page', ?6, ?7, ?8)
      on conflict (id) do update set actor = excluded.actor, paths = excluded.paths,
        label = excluded.label, added_by = excluded.added_by, added_at = excluded.added_at,
-       provide = excluded.provide, origin = excluded.origin, last_used_at = null, revoked_at = null
+       provide = excluded.provide, last_used_at = null, revoked_at = null
      where keys.revoked_at is not null and keys.user_id is null`,
   )
     .bind(
@@ -560,7 +540,6 @@ async function serviceKeyAnswered(env: Env, request: Request, session: Session):
       session.userId,
       at,
       ask.provide || null,
-      ask.cloud || null,
     )
     .run();
   const facts = new AccountFacts();
@@ -575,7 +554,6 @@ async function serviceKeyAnswered(env: Env, request: Request, session: Session):
         actor: ask.actor,
         paths: ask.paths,
         provide: ask.provide,
-        cloud: ask.cloud,
         addedBy: session.userId,
         ...signerOf(change),
       },
@@ -600,7 +578,6 @@ async function nameHeldByAnotherKey(
   key: string,
   ask: ServiceKeyRequest,
 ): Promise<Response | null> {
-  if (ask.actor === CLOUD_ACTOR) return cloudNameHeld(env, key);
   if (!ask.provide) return null;
   const { results } = await env.DB.prepare(
     `select id, label, provide, added_at from keys
@@ -617,29 +594,12 @@ async function nameHeldByAnotherKey(
   );
 }
 
-async function cloudNameHeld(env: Env, key: string): Promise<Response | null> {
-  const held = await env.DB.prepare(
-    `select id, label, origin, added_at from keys
-     where actor = ?1 and revoked_at is null and id != ?2 order by added_at limit 1`,
-  )
-    .bind(CLOUD_ACTOR, key)
-    .first<{ id: string; label: string; origin: string | null; added_at: number }>();
-  if (!held) return null;
-  const by = held.origin ? new URL(held.origin).host : "an address that this mind did not keep";
-  return errorPage(
-    `The name ${CLOUD_ACTOR} is held now by the key that ${by} publishes (key ${held.id.slice(0, 8)}, added ${day(held.added_at)}). This mind trusts one key of iterate Cloud at a time, and allowing this one replaces nothing by itself. If this key is to replace that one, a member removes that key on Your keys first.`,
-    409,
-    undefined,
-    [{ href: KEYS_PATH, label: "Your keys" }],
-  );
-}
-
 async function liveFor(env: Env, key: string, ask: ServiceKeyRequest): Promise<boolean> {
   const row = await env.DB.prepare(
     `select 1 from keys where id = ?1 and actor = ?2 and paths = ?3
-       and provide is ?4 and origin is ?5 and revoked_at is null`,
+       and provide is ?4 and revoked_at is null`,
   )
-    .bind(key, ask.actor, JSON.stringify(ask.paths), ask.provide || null, ask.cloud || null)
+    .bind(key, ask.actor, JSON.stringify(ask.paths), ask.provide || null)
     .first();
   return Boolean(row);
 }

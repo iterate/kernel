@@ -92,9 +92,9 @@ export const MindConfig = v.pipe(v.strictObject({
        *    - THROUGH IT: what a mind sends by `itx.fetch` to a host outside its zones (a script,
        *      an agent, loaded code, a sandbox), with a secret or without; a secret's token
        *      refresh and its exchange code; a request signed for another mind.
-       *    - NOT THROUGH IT: the vault's calls to an iterate Cloud; the auth, mind and telemetry
-       *      Workers' own fetches (other minds' identity, module downloads, Git, Cloudflare's
-       *      API); the managed bindings (AI, Browser, Images, mail).
+       *    - NOT THROUGH IT: the auth, mind and telemetry Workers' own fetches (other minds'
+       *      identity, module downloads, Git, Cloudflare's API); the managed bindings (AI,
+       *      Browser, Images, mail).
        *  Absent: no binding, and the platform's fetch sends. */
       egressGatewayWorker: v.optional(v.pipe(v.string(), v.minLength(1))),
     }),

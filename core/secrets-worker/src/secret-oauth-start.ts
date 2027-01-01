@@ -34,13 +34,12 @@ function isDocumentNavigation(request: Request): boolean {
 export type StartTarget = {
   authorizationUrl: string;
   urls: string[];
+  tokenOrigin?: string;
   use: Parameters<typeof useLines>[0];
   anyoneWithLink: boolean;
   straightToProvider?: true;
   loopbackRedirectUri?: string;
   temporary?: true;
-  returnTo?: string;
-  beginAt?: string;
 };
 
 export async function secretOAuthStart(
@@ -65,12 +64,9 @@ export async function secretOAuthStart(
   const state = parseSecretOAuthState(to.searchParams.get("state"));
   if (!state) return callbackPage(request, 400, "This link is not one the platform issued.");
   const own = stateOf({ ...state, start });
-  to.searchParams.set(
-    "state",
-    target.returnTo ? `${base64url(new TextEncoder().encode(target.returnTo))}.${own}` : own,
-  );
+  to.searchParams.set("state", own);
   const unusual = useLines(target.use, false);
-  const confirmedElsewhere = !!target.beginAt || target.straightToProvider === true;
+  const confirmedElsewhere = target.straightToProvider === true;
   if (target.loopbackRedirectUri || (!began && (!confirmedElsewhere || unusual))) {
     const action = target.loopbackRedirectUri
       ? `<p><a class="button" href="${escaped(to.href)}" target="_blank" rel="noreferrer">Sign in at ${escaped(to.host)}</a></p>
@@ -92,16 +88,23 @@ export async function secretOAuthStart(
           value: target.urls.map(escaped).join(", "),
           help: "You sign in to the account on the next page. The mind keeps the tokens that come back in its vault, as this secret.",
         },
-      ])}${target.returnTo ? "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>" : ""}${useLines(target.use, target.anyoneWithLink)}${action ?? `<a class="button" href="${escaped(url.href)}">Continue</a>`}`,
+        ...(target.tokenOrigin && !target.urls.includes(target.tokenOrigin)
+          ? [
+              {
+                label: "Token refresh host",
+                value: escaped(target.tokenOrigin),
+                help: "Used only to exchange the sign-in code and refresh tokens, never for regular requests.",
+              },
+            ]
+          : []),
+      ])}${useLines(target.use, target.anyoneWithLink)}${action ?? `<a class="button" href="${escaped(url.href)}">Continue</a>`}`,
       action ? { formAction: "'self'" } : {},
     );
     page.headers.append("set-cookie", bound);
     return page;
   }
-  const begin = target.beginAt ? new URL(target.beginAt) : null;
-  begin?.searchParams.set("to", to.href);
   const headers = new Headers({
-    location: (begin || to).href,
+    location: to.href,
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
   });

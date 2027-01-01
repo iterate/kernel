@@ -16,15 +16,6 @@ export const SecretRefreshKind = v.picklist([
 ] satisfies SecretRefresh["kind"][]);
 export type SecretRefreshKind = v.InferOutput<typeof SecretRefreshKind>;
 
-const CloudClientName = v.strictObject({
-  cloud: v.pipe(v.string(), v.minLength(1)),
-  origin: v.pipe(
-    v.string(),
-    v.url(),
-    v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
-    v.check((url) => URL.parse(url)?.origin === url, "an origin, with no path"),
-  ),
-});
 const statuses = v.optional(v.pipe(v.array(v.pipe(v.number(), v.safeInteger())), v.minLength(1)));
 const StoredRefresh: v.GenericSchema<unknown, SecretRefresh> = v.union([
   v.strictObject({
@@ -32,11 +23,19 @@ const StoredRefresh: v.GenericSchema<unknown, SecretRefresh> = v.union([
     tokenEndpoint: v.pipe(
       v.string(),
       v.url(),
-      v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
+      v.check((url) => {
+        const parsed = URL.parse(url);
+        return Boolean(
+          parsed &&
+            parsed.protocol === "https:" &&
+            !parsed.username &&
+            !parsed.password &&
+            !parsed.hash,
+        );
+      }),
     ),
     clientAuth: v.picklist(["client_secret_basic", "client_secret_post", "none"]),
     resource: v.optional(v.pipe(v.string(), v.minLength(1))),
-    client: v.optional(CloudClientName),
     statuses,
   }),
   v.strictObject({
@@ -47,7 +46,7 @@ const StoredRefresh: v.GenericSchema<unknown, SecretRefresh> = v.union([
       v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
     ),
     installationId: v.pipe(v.string(), v.minLength(1)),
-    client: v.union([v.strictObject({ mind: v.literal("github") }), CloudClientName]),
+    client: v.optional(v.strictObject({ mind: v.literal("github") })),
     statuses,
   }),
   v.strictObject({ kind: v.literal("worker"), source: v.pipe(v.string(), v.minLength(1)), statuses }),

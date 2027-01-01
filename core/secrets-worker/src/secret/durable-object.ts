@@ -1,6 +1,5 @@
 import { DurableObject, env } from "cloudflare:workers";
 import type {
-  CloudClientName,
   SecretBodyField,
   SecretMaterial,
   SecretOperation,
@@ -53,13 +52,6 @@ import {
   textOf,
   withBodyFilled,
 } from "../body-placement.ts";
-import {
-  askOf,
-  brokered,
-  brokeredByMeld,
-  cloudClientOf,
-  cloudPinRefusal,
-} from "../cloud-client.ts";
 import { configOf, type Env } from "../env.ts";
 import { meldSecretPathOf } from "iterate/simple-identity";
 import { isMindControlPlaneHostname } from "iterate/signed";
@@ -78,8 +70,8 @@ import { startLinkOf, type StartTarget } from "../secret-oauth-start.ts";
 import { stackSecretDescription, stackSecretOf, stackSecretRefusal } from "../stack-secrets.ts";
 import {
   accessTokenEnded,
+  assertPinnedTokenEndpoint,
   clientSecretReferenceOf,
-  cloudOriginOf,
   githubAppJwt,
   hmacSha256Hex,
   isRecord,
@@ -192,7 +184,10 @@ type PendingAttempt = PendingSecretOAuth & {
   ended?: { status: "declined" | "failed"; error: string; at: number };
 };
 
-type Revoke = Pick<PendingSecretOAuth["options"], "clientId" | "clientAuth" | "clientSecret" | "tokenEndpoint" | "revocationEndpoint" | "cloud">;
+type Revoke = Pick<
+  PendingSecretOAuth["options"],
+  "clientId" | "clientAuth" | "clientSecret" | "tokenEndpoint" | "revocationEndpoint"
+>;
 
 class GrantCancelled extends Error {}
 
@@ -282,28 +277,18 @@ const SecretHmacVerificationInput = v.object({
 const deletedWhileStored = (path: string) =>
   `secret ${path}: it was deleted while this value was being stored, and the value is not kept. Set it again if it is still wanted`;
 
-export type GrantRefresh =
-  | { outcome: "refreshed" | "fresh" | "not-a-brokered-grant" }
-  | { outcome: "failed"; error: string; answerLost?: true };
-const GRANT_REFRESHED_AT = "grant-refreshed-at";
-const GRANT_FRESH_MS = 60 * 60_000;
 const STATUS_REFRESH_AT = "status-refresh-at";
 const STATUS_REFRESH_MS = 10 * 60_000;
 const EXPORT_PROOF_MS = 5 * 60_000;
-const GRANT_TRIES = 2;
 
 class RefreshFailed extends Error {
   readonly facts: SecretFact[];
   readonly lent: Facts;
-  readonly answerLost: boolean;
-  readonly askAgain: boolean;
   // Erasable syntax: no parameter properties.
-  constructor(message: string, facts: SecretFact[], lent: Facts, unanswered?: RefreshUnanswered) {
+  constructor(message: string, facts: SecretFact[], lent: Facts) {
     super(message);
     this.facts = facts;
     this.lent = lent;
-    this.answerLost = Boolean(unanswered);
-    this.askAgain = Boolean(unanswered) && !unanswered?.notAtOnce;
   }
 }
 
@@ -469,15 +454,11 @@ export class SecretDurableObject extends DurableObject<Env> {
     const current = this.#current();
     if (!current) return { path, set: false };
     const { cell } = current;
-    const client = cell.refresh && "client" in cell.refresh ? cell.refresh.client : undefined;
-    const cloud = client && "cloud" in client ? client : undefined;
     return {
       path,
       set: true,
       urls: cell.urls,
       ...(cell.refresh && { refresh: cell.refresh.kind }),
-      cloud: cloud?.cloud,
-      cloudOrigin: cloud?.origin,
       public: current.public,
       ...useOf(cell),
       ...(cell.byProxy && (await this.#proxyDescribed(path, current))),
@@ -1055,25 +1036,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     );
   }
 
-  #brokered(
-    client: CloudClientName,
-    asks: "token" | "installation-token" | "ask",
-    lent?: Facts,
-  ) {
-    if (configOf(this.env).identity === "simple")
-      return brokeredByMeld(
-        (mind, url) => this.#meldBearer(mind, url, lent),
-        client.origin,
-        client.cloud,
-      );
-    return brokered(
-      (input) => this.env.AUTH.sign(input),
-      client.origin,
-      client.cloud,
-      `events.iterate.com/integration/${asks}-requested`,
-    );
-  }
-
   #clientSecretOf(path: string) {
     return async (clientSecret: string, tokenEndpoint: string): Promise<string> => {
       const reference = clientSecretReferenceOf(clientSecret);
@@ -1106,23 +1068,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       nextOrigin?.protocol === "https:" && zoneOf(config, nextOrigin.hostname)
         ? nextOrigin.origin
         : null;
-    const client = isRecord(options) && isRecord(options.client) ? options.client : null;
-    if (isRecord(options) && (options.meld !== undefined || options.programmatic === true) && client)
-      throw codedError(
-        "INVALID_INPUT",
-        "secrets.beginOAuth: meld grants cannot use a Cloud client",
-      );
-    const origin =
-      typeof client?.cloud === "string"
-        ? cloudOriginOf(client.origin, "secrets.beginOAuth: client.origin")
-        : null;
-    const cloud = origin
-      ? { ...(await cloudClientOf(origin, String(client?.cloud))), origin }
-      : null;
     const normalized = normalizeSecretOAuth(
       options,
       [controlPlaneOrigin, ...(mindOrigin ? [mindOrigin] : [])],
-      cloud,
       { path, from: config },
     );
     const nonce = crypto.randomUUID();
@@ -1133,7 +1081,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       return { refused: { code: "FORBIDDEN", message: error.message }, facts: error.facts };
     }
     const { pending, authorizationUrl } = await beginSecretOAuth(normalized, {
-      redirectUri: normalized.loopbackRedirectUri || cloud?.redirectUri || `${controlPlaneOrigin}${SECRET_OAUTH_CALLBACK_PATH}`,
+      redirectUri: normalized.loopbackRedirectUri || `${controlPlaneOrigin}${SECRET_OAUTH_CALLBACK_PATH}`,
       state: stateOf({ path, nonce }),
       nonce,
     });
@@ -1174,23 +1122,16 @@ export class SecretDurableObject extends DurableObject<Env> {
       pending.until <= Date.now()
     )
       return null;
-    const { urls, use, anyoneWithLink, straightToProvider, cloud } = pending.options;
-    const callback = `${controlPlaneOriginOf(configOf(this.env))}${SECRET_OAUTH_CALLBACK_PATH}`;
+    const { urls, use, anyoneWithLink, straightToProvider, tokenEndpoint } = pending.options;
     return {
       authorizationUrl: pending.authorizationUrl,
       urls,
+      tokenOrigin: new URL(tokenEndpoint).origin,
       use,
       anyoneWithLink,
       straightToProvider,
       loopbackRedirectUri: pending.options.loopbackRedirectUri,
       temporary: pending.options.temporary,
-      ...(cloud && {
-        returnTo: callback,
-        beginAt:
-          cloud.beginEndpoint && cloud.accounts?.length
-            ? `${cloud.beginEndpoint}?accounts=${cloud.accounts.join(",")}`
-            : cloud.beginEndpoint,
-      }),
     };
   }
 
@@ -1244,7 +1185,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       code: string;
       nonce: string;
       by: PageCaller;
-      cloudProof?: string;
       programmatic?: boolean;
     },
   ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal> {
@@ -1285,13 +1225,8 @@ export class SecretDurableObject extends DurableObject<Env> {
         pending,
         input.code,
         async (exchange) => {
-          const { cloud } = pending.options;
-          const allowed = !!cloud || originPinned(exchange.url, pending.options.urls);
-          if (!allowed)
-            throw new Error(`the token endpoint ${new URL(exchange.url).origin} is outside the pin`);
-          const response = await (
-            cloud ? this.#brokered({ cloud: cloud.name, origin: cloud.origin }, "token") : dispatch
-          )(exchange);
+          assertPinnedTokenEndpoint(exchange.url, pending.options.tokenEndpoint);
+          const response = await dispatch(exchange);
           denied = response.status >= 400 && response.status < 500;
           const answer: unknown = await response
             .clone()
@@ -1301,7 +1236,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           return response;
         },
         this.#clientSecretOf(path),
-        input.cloudProof,
       );
     } catch (error) {
       if (!pending.options.temporary) throw error;
@@ -1452,11 +1386,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     material: SecretMaterial,
   ): Promise<boolean> {
     const endpoint = options.revocationEndpoint;
-    if (
-      !endpoint ||
-      options.cloud ||
-      new URL(endpoint).origin !== new URL(options.tokenEndpoint).origin
-    )
+    if (!endpoint || new URL(endpoint).origin !== new URL(options.tokenEndpoint).origin)
       return false;
     try {
       const clientSecret = await this.#clientSecretOf(path)(options.clientSecret, endpoint);
@@ -1604,45 +1534,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       if (row.until > now && canLeave(row.text)) rows.push(row);
       else this.ctx.storage.kv.delete(key);
     return rows;
-  }
-
-  async refreshGrant(path: string): Promise<SecretAnswer<GrantRefresh>> {
-    this.#pathOf(path);
-    const current = this.#current();
-    const refresh = current?.cell.refresh;
-    if (
-      !current ||
-      refresh?.kind !== "oauth-refresh-token" ||
-      !refresh.client ||
-      !("cloud" in refresh.client)
-    )
-      return { result: { outcome: "not-a-brokered-grant" }, facts: [] };
-    const last = this.ctx.storage.kv.get<number>(GRANT_REFRESHED_AT) ?? 0;
-    if (Date.now() - last < GRANT_FRESH_MS) return { result: { outcome: "fresh" }, facts: [] };
-    const { material } = await this.#open(path, current);
-    if (!isRecord(material) || typeof material.refreshToken !== "string")
-      return { result: { outcome: "not-a-brokered-grant" }, facts: [] };
-    const lost: SecretFact[] = [];
-    for (let tries = 1; ; tries += 1)
-      try {
-        const events = [...lost, ...(await this.#refresh(path, current.cell.nonce))];
-        this.ctx.storage.kv.put(GRANT_REFRESHED_AT, Date.now());
-        return { result: { outcome: "refreshed" }, facts: events.length ? [{ path, events }] : [] };
-      } catch (error) {
-        if (!(error instanceof RefreshFailed)) throw error;
-        if (error.askAgain && tries < GRANT_TRIES) {
-          lost.push(...error.facts);
-          continue;
-        }
-        return {
-          result: {
-            outcome: "failed",
-            error: error.message,
-            ...(error.answerLost && { answerLost: true }),
-          },
-          facts: [{ path, events: [...lost, ...error.facts] }, ...error.lent],
-        };
-      }
   }
 
   async approvals(
@@ -1944,15 +1835,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const answered = (response: Response, own?: VaultAnswerKind, fillsFrames?: boolean) =>
       answerOf(response, [{ path, events: facts }, ...lent], substituted, own, fillsFrames);
     const stack = this.#stackSecret(path);
-    const askFor = (sent: Request) => {
-      const connected = stack ? undefined : this.#current()?.cell.refresh;
-      return askOf(
-        sent,
-        connected?.kind === "oauth-refresh-token" && connected.client && "cloud" in connected.client
-          ? connected.client
-          : undefined,
-      );
-    };
     let held: { digest: string; release?: () => void; fills?: HeldFills } | undefined;
     let body: string | null = null;
     const upgrades = upgradesOf(request);
@@ -2064,10 +1946,9 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
     try {
       unread = request;
-      let ask = askFor(request);
-      let stored = ask ? null : await read();
+      let stored = await read();
       let fills: HeldFills | undefined;
-      if (frames !== null) framesRefusal(path, frames, request, upgrades, stored, ask);
+      if (frames !== null) framesRefusal(path, frames, request, upgrades, stored);
       const fillable =
         stored && "record" in stored && !waitFor && !upgrades
           ? fieldsToFill(stored.record.bodyFields, request)
@@ -2099,7 +1980,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         );
       if (filled) throw new SecretRefused(noPlaceholder(path, `its ${filled} header`));
       if (
-        (stored || ask) &&
+        stored &&
         !waitFor &&
         !fills &&
         rule?.jsonStrings &&
@@ -2107,15 +1988,14 @@ export class SecretDurableObject extends DurableObject<Env> {
       )
         body = await bodyTextOf(request);
       if (
-        (stored || ask) &&
+        stored &&
         (waitFor || (rule && (fills || ruleMatches(rule, methodsOf(request), request.url, body))))
       ) {
         const approved = await this.#hold(path, request, waitFor, facts, fills);
         held = { digest: approved.digest, release: approved.release, fills: approved.fills };
         request = approved.request;
         unread = request;
-        ask = askFor(request);
-        stored = ask ? null : await read();
+        stored = await read();
         if (stored && "proxy" in stored)
           throw new SecretRefused(`itx.fetch: ${proxyHoldsNoRule(path)}`);
       }
@@ -2125,29 +2005,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         if (configOf(this.env).identity === "simple")
           substituted.add(bearerOf(unread.headers.get("authorization")));
         return answered(await send(unread, false, stored.nonce));
-      }
-      if (ask) {
-        if (held?.fills) throw new HeldAnswer(409, "refused", givenAgain(path));
-        const bare = new Headers(request.headers);
-        for (const [name, value] of request.headers)
-          if (headerNamesASecret(value)) bare.delete(name);
-        // No await between release and dispatch.
-        held?.release?.();
-        if (held) held.release = undefined;
-        console.info({
-          event: "secret.used",
-          path,
-          method: request.method,
-          url: request.url,
-          ...(held && { digest: held.digest }),
-        });
-        const response = await this.#brokered(
-          ask,
-          "ask",
-          lent,
-        )(new Request(request, { headers: bare }));
-        facts.push(usedFact(response.status));
-        return answered(response);
       }
       let valued = stored;
       const resolve = (named: string, field: string | undefined) => {
@@ -2367,9 +2224,11 @@ export class SecretDurableObject extends DurableObject<Env> {
         next = await refreshSecretMaterial(
           refresh,
           record.material,
-          refresh.client && "cloud" in refresh.client
-            ? this.#brokered(refresh.client, "token")
-            : pinnedDispatch,
+          (exchange) => {
+            assertPinnedTokenEndpoint(exchange.url, refresh.tokenEndpoint);
+            console.info({ event: "secret.refresh-request", path, url: new URL(exchange.url).origin });
+            return dispatch(exchange);
+          },
           this.#clientSecretOf(path),
         );
     } catch (error) {
@@ -2385,7 +2244,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           },
         ],
         error instanceof LendRefused ? error.facts : [],
-        answerLost ? error : undefined,
       );
     }
     const before = this.#current();
@@ -2409,28 +2267,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     record: SecretRecord,
     pinnedDispatch: (request: Request) => Promise<Response>,
   ): Promise<string> {
-    if ("cloud" in refresh.client) {
-      const { cloud, origin } = refresh.client;
-      const client = await cloudClientOf(origin, cloud);
-      const { installationTokenEndpoint } = client;
-      if (!installationTokenEndpoint) throw new Error(`${refresh.kind}: ${cloud} is no GitHub App`);
-      const refusal = cloudPinRefusal(record.urls, client);
-      if (refusal) throw new Error(`${refresh.kind}: ${refusal}`);
-      const minted = await this.#brokered(
-        refresh.client,
-        "installation-token",
-      )(
-        new Request(installationTokenEndpoint, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ installationId: refresh.installationId }),
-        }),
-      );
-      const answer: unknown = await minted.json().catch(() => null);
-      if (!minted.ok || !isRecord(answer) || typeof answer.token !== "string" || !answer.token)
-        throw new Error(`${refresh.kind}: the Cloud answered ${minted.status} with no token`);
-      return answer.token;
-    }
     const material = v.safeParse(REFRESH_READS[refresh.kind], record.material);
     if (!material.success)
       throw new Error(`${refresh.kind}: the secret's material holds no "appId" and "privateKey"`);
@@ -2517,7 +2353,6 @@ function framesRefusal(
   request: Request,
   upgrades: boolean,
   stored: { record: SecretRecord } | { proxy: SecretProxy } | null,
-  ask: unknown,
 ): void {
   const header = `the ${SECRET_FRAMES_HEADER} header`;
   if (!upgrades) throw new SecretRefused(`itx.fetch: ${header} goes on a WebSocket upgrade alone`);
@@ -2525,7 +2360,6 @@ function framesRefusal(
     throw new SecretRefused(
       `itx.fetch: ${header} is the placeholder ${placeholderOf(path, undefined)} alone`,
     );
-  if (ask) throw new SecretRefused(framesByProxy(path));
   if (!stored) throw new SecretRefused(`itx.fetch: no stored mind secret ${path}`);
   // The proxy holds the value, so its frames are the proxy's to fill: they go to it as written.
   if ("proxy" in stored) return;

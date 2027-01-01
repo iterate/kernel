@@ -30,22 +30,13 @@ export const underPaths = (path: string, paths: readonly string[] | undefined) =
 
 const SERVICE_PATHS_ROOT = "/integrations/";
 
-export const CLOUD_ACTOR = "iterate-cloud";
-
 export type ServiceKeyRequest = {
   actor: string;
   label: string;
   publicKey: string;
   paths: string[];
   provide?: string;
-  cloud?: string;
 };
-
-function cloudOriginOf(value: string): string | null {
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
-  return url.protocol === "https:" && url.origin === value ? value : null;
-}
 
 const CAPABILITY_NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 
@@ -73,22 +64,8 @@ export function serviceKeyRequestOf(
     .map((prefix) => prefix.trim())
     .filter(Boolean);
   const provide = field("provide");
-  const cloud = field("cloud");
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(actor))
     return { refused: "The service's name must be lowercase letters, digits and hyphens." };
-  if (actor === CLOUD_ACTOR && !cloud)
-    return {
-      refused: `The name ${CLOUD_ACTOR} goes only to the key that an iterate Cloud publishes at its own address, and this link names no address (cloud). Start again from the Cloud's own page.`,
-    };
-  if (cloud && actor !== CLOUD_ACTOR)
-    return { refused: `The field cloud goes only with the name ${CLOUD_ACTOR}.` };
-  if (cloud && !cloudOriginOf(cloud))
-    return {
-      refused:
-        "The Cloud's address (cloud) must be an https address with no path, such as https://cloud.iterate.com.",
-    };
-  if (cloud && provide)
-    return { refused: "iterate Cloud's key adds events: it lends no capability." };
   if (!label || label.length > 100) return { refused: "The service must give a short name." };
   if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) return { refused: "The service sent no public key." };
   if (
@@ -113,7 +90,6 @@ export function serviceKeyRequestOf(
     return {
       refused: `The service must name what it asks for: a capability to lend (provide), or where under ${SERVICE_PATHS_ROOT} it adds events (paths).`,
     };
-  if (cloud) return { actor, label, publicKey, paths, cloud };
   return provide ? { actor, label, publicKey, paths, provide } : { actor, label, publicKey, paths };
 }
 
@@ -124,7 +100,6 @@ export function enrolPayloadOf(key: string, ask: ServiceKeyRequest) {
     label: ask.label,
     paths: ask.paths,
     provide: ask.provide || null,
-    cloud: ask.cloud,
   };
 }
 
@@ -139,8 +114,7 @@ export function allowsExactly(
     payload.actor === asked.actor &&
     payload.label === asked.label &&
     JSON.stringify(payload.paths) === JSON.stringify(asked.paths) &&
-    (payload.provide || null) === asked.provide &&
-    (payload.cloud || null) === (asked.cloud || null)
+    (payload.provide || null) === asked.provide
   );
 }
 
@@ -160,24 +134,18 @@ export function statementRows(
   const checked = (text: string): StatementPart => ({ text, from: "checked" });
   const link = (text: string): StatementPart => ({ text, from: "link" });
   const lent = ask.provide && checked(`itx.${ask.provide}`);
-  // the Cloud's name and origin are checked: the origin published this very key under that name
-  const named = ask.cloud ? checked(ask.actor) : link(ask.actor);
+  const named = link(ask.actor);
   return [
     {
       label: "Key",
       value: [checked(facts.key.slice(0, 8))],
       help: "The start of the key's fingerprint. Its holder keeps the private half and signs with it. This mind keeps the public half and checks each signature with it.",
     },
-    ask.cloud
-      ? {
-          label: "Published by",
-          value: [checked(ask.cloud), { text: ", as iterate Cloud's key" }],
-        }
-      : {
-          label: "Belongs to",
-          value: [link(`“${ask.label}”`)],
-          note: [{ text: "The link says so." }],
-        },
+    {
+      label: "Belongs to",
+      value: [link(`“${ask.label}”`)],
+      note: [{ text: "The link says so." }],
+    },
     ...(lent
       ? [
           {
@@ -240,15 +208,6 @@ export function scopePlainly({ paths, provide }: Pick<ServiceKeyRequest, "paths"
     ? "It cannot approve requests, and it reads only what the agents send it."
     : "It cannot read anything, approve requests or reach an agent.";
   return `Whoever holds this key can ${can}. ${cannot}`;
-}
-
-export function cloudPlainly(cloud: string, mind: string) {
-  const host = new URL(cloud).host;
-  return {
-    heading: `iterate Cloud at ${host} asks to add events to ${mind}`,
-    can: `Its key can add events under ${SERVICE_PATHS_ROOT}, and this mind reads them as coming from GitHub, Slack, Google and X. It can read nothing and change nothing else.`,
-    recognise: `Sign only if ${host} is the iterate Cloud that you use.`,
-  };
 }
 
 export function scopeInWords({ paths, provide }: Pick<ServiceKeyRequest, "paths" | "provide">) {

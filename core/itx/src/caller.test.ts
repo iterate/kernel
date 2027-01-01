@@ -7,11 +7,11 @@ import {
   stampCaller,
 } from "./caller.ts";
 
-const signer = { principal: { actor: "iterate-cloud" }, key: "cloud-key" };
+const signer = { principal: { actor: "service-a" }, key: "service-key" };
 const wrong = { principal: { actor: "someone-else" }, key: "another-key" };
 const signed = {
   statement: "{}",
-  signature: { format: "p256" as const, key: "cloud-key", sig: "" },
+  signature: { format: "p256" as const, key: "service-key", sig: "" },
 };
 const claimed = { type: "x/message-received", source: { signer }, signed };
 const platform: Caller = { principal: null, platform: true };

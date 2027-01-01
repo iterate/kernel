@@ -236,14 +236,37 @@ export function clientAuthOf(value: unknown): ClientAuth {
   return known;
 }
 
-export function cloudOriginOf(origin: unknown, what: string): string {
-  const url = typeof origin === "string" ? URL.parse(origin) : null;
-  if (!url || url.protocol !== "https:" || url.origin !== origin)
-    throw codedError(
-      "INVALID_INPUT",
-      `${what}: a Cloud is named by its origin, an https address with no path (https://cloud.iterate.com), got ${JSON.stringify(origin)}`,
+export function normalizeTokenEndpoint(value: unknown, what: string): string {
+  if (typeof value !== "string")
+    throw codedError("INVALID_INPUT", `${what} must be an https URL`);
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:")
+    throw codedError("INVALID_INPUT", `${what} must be an https URL`);
+  if (url.username || url.password)
+    throw codedError("INVALID_INPUT", `${what} carries no user or password`);
+  if (url.hash) throw codedError("INVALID_INPUT", `${what} carries no fragment`);
+  return url.href;
+}
+
+export function assertPinnedTokenEndpoint(url: string, pinned: string): void {
+  const expected = URL.parse(pinned);
+  const actual = URL.parse(url);
+  if (
+    !expected ||
+    expected.protocol !== "https:" ||
+    expected.username ||
+    expected.password ||
+    expected.hash ||
+    !actual ||
+    actual.protocol !== "https:" ||
+    actual.username ||
+    actual.password ||
+    actual.hash ||
+    actual.href !== expected.href
+  )
+    throw new Error(
+      `the token endpoint ${actual?.origin ?? url} does not match the pinned token endpoint`,
     );
-  return url.origin;
 }
 
 export function originsOf(urls: unknown): string[] {
@@ -313,42 +336,42 @@ export function normalizeSecretRecord(
         );
       return { material, urls, refresh: { kind, source, ...statuses }, ...use };
     }
-    const endpointKey = kind === "oauth-refresh-token" ? "tokenEndpoint" : "apiOrigin";
-    const endpoint = new URL(String(strategy[endpointKey]));
-    if (endpoint.protocol !== "https:")
-      throw new Error(`secrets: refresh.${endpointKey} must be an https URL`);
-    if (!urls.includes(endpoint.origin))
-      throw new Error(
-        `secrets: refresh.${endpointKey} ${endpoint.origin} is outside the pin ${urls.join(", ")} — a refresh only ever sends the material toward a pinned host`,
-      );
-    const client = isRecord(strategy.client) ? strategy.client : undefined;
+    if (strategy.client !== undefined) throw new Error("secrets: refresh.client is unsupported");
     if (kind === "oauth-refresh-token") {
-      if (client)
-        throw new Error(
-          "secrets: refresh.client is not offered here — the client is the secret's own clientId and clientSecret",
-        );
+      const tokenEndpoint = normalizeTokenEndpoint(
+        strategy.tokenEndpoint,
+        "secrets: refresh.tokenEndpoint",
+      );
+      if (isRecord(material) && typeof material.clientSecret === "string")
+        clientSecretReferenceOf(material.clientSecret);
+      let resource: string | undefined;
+      if (strategy.resource !== undefined) {
+        if (typeof strategy.resource !== "string" || !strategy.resource)
+          throw new Error("secrets: refresh.resource must be a non-empty string");
+        resource = strategy.resource;
+      }
       refresh = {
         kind,
-        tokenEndpoint: endpoint.href,
+        tokenEndpoint,
         clientAuth: clientAuthOf(strategy.clientAuth),
+        ...(resource && { resource }),
         ...statuses,
       };
     } else {
+      const apiOrigin = new URL(
+        normalizeTokenEndpoint(strategy.apiOrigin, "secrets: refresh.apiOrigin"),
+      ).origin;
+      if (!urls.includes(apiOrigin))
+        throw new Error(
+          `secrets: refresh.apiOrigin ${apiOrigin} is outside the pin ${urls.join(", ")} — a refresh only ever sends the material toward a pinned host`,
+        );
       const installationId = String(strategy.installationId ?? "");
       if (!/^[a-zA-Z0-9_-]+$/.test(installationId))
         throw new Error("secrets: refresh.installationId is GitHub's id ([a-zA-Z0-9_-]+)");
-      const cloud = typeof client?.cloud === "string" ? client.cloud : "";
-      if (!cloud && client?.mind !== "github")
-        throw new Error(
-          'secrets: refresh.client is { mind: "github" }, or { cloud: "<name>", origin: "<the Cloud\'s origin>" } for iterate Cloud\'s App',
-        );
       refresh = {
         kind,
-        apiOrigin: endpoint.origin,
+        apiOrigin,
         installationId,
-        client: cloud
-          ? { cloud, origin: cloudOriginOf(client?.origin, "secrets: refresh.client.origin") }
-          : { mind: "github" },
         ...statuses,
       };
     }
@@ -692,6 +715,7 @@ export function oauthTokenRequest(input: {
       accept: "application/json",
     },
     body,
+    redirect: "manual",
   });
 }
 
