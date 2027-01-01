@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS } from "./facet-host.ts";
 import { Residency } from "./residency.ts";
 
 function fixture(name: string) {
   const reconcileAlarm = vi.fn();
   const inboundCallsHeldChanged = vi.fn();
+  const reset = vi.fn(async () => []);
   const residency = new Residency({
     name,
     facetHost: {
-      snapshot: vi.fn(),
-      resetUnclaimedLoadedFacets: vi.fn(),
+      snapshot: () => ({ facetWorkInFlight: 0, liveFacetNames: [] }),
+      resetUnclaimedLoadedFacets: reset,
       startFacetsTheLastIncarnationRan: vi.fn(),
       hasPinnedFacet: () => false,
     },
@@ -17,7 +19,7 @@ function fixture(name: string) {
     reconcileAlarm,
     inboundCallsHeldChanged,
   });
-  return { residency, reconcileAlarm, inboundCallsHeldChanged };
+  return { residency, reconcileAlarm, inboundCallsHeldChanged, reset };
 }
 
 beforeEach(() => {
@@ -28,33 +30,34 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("one root timer spans bursts and expires one minute after the last read", () => {
-  const { residency, reconcileAlarm, inboundCallsHeldChanged } = fixture("/");
-  residency.inboundCallInOneTurn();
-  expect(vi.getTimerCount()).toBe(0);
-  residency.snapshotRead();
-  vi.advanceTimersByTime(28_000);
-  for (let i = 0; i < 24; i++) residency.snapshotRead();
-  expect(vi.getTimerCount()).toBe(1);
-  vi.advanceTimersByTime(47_000);
-  expect(vi.getTimerCount()).toBe(1);
-  residency.snapshotRead();
-  vi.advanceTimersByTime(59_999);
-  expect(vi.getTimerCount()).toBe(1);
+test.each(["/", "/agents/test"])("rule reads leave %s free to hibernate", (name) => {
+  const { residency, reconcileAlarm, inboundCallsHeldChanged } = fixture(name);
+  for (let i = 0; i < 24; i++) {
+    residency.snapshotRead();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(28_000);
+  }
   expect(residency.holdsResident()).toBe(false);
+  expect(residency.busy()).toBe(false);
   expect(residency.deadlines()).toEqual({ unclaimedFacetSweep: null });
-  vi.advanceTimersByTime(1);
-  expect(vi.getTimerCount()).toBe(0);
   expect(reconcileAlarm).not.toHaveBeenCalled();
   expect(inboundCallsHeldChanged).not.toHaveBeenCalled();
-  residency.snapshotRead();
-  expect(vi.getTimerCount()).toBe(1);
-  vi.advanceTimersByTime(60_000);
-  expect(vi.getTimerCount()).toBe(0);
 });
 
-test("other objects still go idle after a snapshot read", () => {
-  const { residency } = fixture("/agents/test");
+test("a root read postpones an existing facet sweep without keeping a timer", async () => {
+  const { residency, reset } = fixture("/");
+  const window = UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS;
+  residency.armUnclaimedFacetSweep();
+  vi.advanceTimersByTime(window / 2);
   residency.snapshotRead();
+  const next = Date.now() + window;
+  vi.advanceTimersByTime(window / 2);
+  await residency.alarmPassStarted(Date.now());
+  expect(reset).not.toHaveBeenCalled();
+  expect(residency.deadlines()).toEqual({ unclaimedFacetSweep: next });
   expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(window / 2);
+  await residency.alarmPassStarted(Date.now());
+  expect(reset).toHaveBeenCalledOnce();
+  expect(residency.deadlines()).toEqual({ unclaimedFacetSweep: null });
 });
