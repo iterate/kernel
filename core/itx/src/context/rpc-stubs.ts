@@ -312,6 +312,7 @@ class Binding extends RpcTarget {
 
 export class RpcStubDirectory {
   readonly #ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
+  readonly #onLastBorrowReturned: () => void;
   readonly #onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
   readonly #unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
   readonly #rpcStubFetch: RpcStubFetchServer;
@@ -345,6 +346,7 @@ export class RpcStubDirectory {
 
   constructor(deps: {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
+    onLastBorrowReturned: () => void;
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
     rpcStubFetch: RpcStubFetchServer;
@@ -362,6 +364,7 @@ export class RpcStubDirectory {
   }) {
     this.#ctx = deps.ctx;
     this.#onPresence = deps.onPresence;
+    this.#onLastBorrowReturned = deps.onLastBorrowReturned;
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#revokeRegistration = deps.revokeRegistration;
@@ -487,10 +490,8 @@ export class RpcStubDirectory {
     } catch (error) {
       const kind = failureKind(error);
       if (kind !== "disconnected" && kind !== "deploy-reset" && kind !== "overloaded") throw error;
-      if (this.#borrowedRpcStubs.get(rpcStubKey) === borrowed) {
-        this.#borrowedRpcStubs.delete(rpcStubKey);
-        disposeRpcStub(borrowed);
-      }
+      if (this.#borrowedRpcStubs.get(rpcStubKey) === borrowed)
+        this.#returnBorrowedRpcStub(rpcStubKey);
       if (kind === "overloaded") throw error;
       throw codedError(
         "RPC_STUB_OFFLINE",
@@ -805,6 +806,8 @@ export class RpcStubDirectory {
     const borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
     if (!borrowed) return;
     this.#borrowedRpcStubs.delete(rpcStubKey);
+    // A pager can detach between calls. No later call may come to cancel the idle timer.
+    if (this.#borrowedRpcStubs.size === 0) this.#onLastBorrowReturned();
     disposeRpcStub(borrowed);
   }
 

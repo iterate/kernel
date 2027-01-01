@@ -138,3 +138,15 @@ test("a stub returned by the directory leaves no idle timer after the next call"
   expect(vi.getTimerCount()).toBe(0);
   expect(residency.busy()).toBe(false);
 });
+
+test("an unrelated active call does not retain an empty loan timer", () => {
+  const { residency, hasBorrowedRpcStubs, returnBorrowedRpcStubs } = withBorrowedStub();
+  residency.pinCallStarted();
+  hasBorrowedRpcStubs.mockReturnValue(false);
+  residency.checkBorrowedRpcStubs();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(residency.busy()).toBe(true);
+  residency.pinCallEnded();
+  expect(residency.busy()).toBe(false);
+  expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+});

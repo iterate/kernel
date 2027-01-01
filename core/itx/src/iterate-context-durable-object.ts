@@ -322,6 +322,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     },
     headOffset: () => this.#stream.highestDurableOffset(),
     onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
+    onLastBorrowReturned: () => this.#residency.checkBorrowedRpcStubs(),
     unsetWhatNamesRpcStub: (rpcStubKey, reason) =>
       this.#unsetWhatNamesRpcStub(rpcStubKey, reason),
   });

@@ -92,11 +92,11 @@ export class Residency {
 
   // Also called for a late page reply after its caller has already left.
   checkBorrowedRpcStubs(): void {
-    if (this.#pinCallsInFlight > 0) return;
     if (!this.#deps.rpcStubs.hasBorrowedRpcStubs()) {
       this.#cancelPinRelease();
       return;
     }
+    if (this.#pinCallsInFlight > 0) return;
     if (this.#pinReleaseDue) {
       this.#pinReleaseDue = false;
       this.#deps.rpcStubs.returnBorrowedRpcStubs();

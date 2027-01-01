@@ -9,6 +9,7 @@ import type { LendEnd } from "iterate/api";
 import type { Caller } from "../caller.ts";
 import { itxHandleReferenceOf } from "./dispatch.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
+import { Residency } from "./residency.ts";
 import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager, whileClientAnswers } from "./rpc-stub-relay.ts";
 import {
@@ -81,7 +82,9 @@ function directory(
   const unsets: [string, LendEnd][] = [];
   const presence: string[] = [];
   const rejected: (string | undefined)[][] = [];
+  const onLastBorrowReturned = vi.fn<() => void>();
   const rpcStubs = new RpcStubDirectory({
+    onLastBorrowReturned,
     rejectLiveSubscription: (failed, previous) => void rejected.push([failed.name, previous?.name]),
     ctx: {
       acceptWebSocket: (socket) => void pagers.push(socket),
@@ -163,8 +166,56 @@ function directory(
   const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
   const bind = (key: string, id = registrations.get(key)?.registration ?? "") =>
     rpcStubs.bind(key, id, { principal: null }, pins);
-  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed, faults, rejected };
+  return { rpcStubs, onLastBorrowReturned, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed, faults, rejected };
 }
+
+test.each(["close", "replace", "drop", "expiry", "failure"])("releasing the last borrowed stub on %s cancels its idle timer", async how => {
+  const { attach, close, registrations, rpcStubs, onLastBorrowReturned, unsets } = directory();
+  const residency = new Residency({
+    name: "/",
+    rpcStubs,
+    facetHost: {
+      snapshot: () => ({ facetWorkInFlight: 0, liveFacetNames: [] }),
+      resetUnclaimedLoadedFacets: vi.fn(), startFacetsTheLastIncarnationRan: vi.fn(),
+      hasPinnedFacet: () => false,
+    },
+    scriptRunsInFlight: () => 0,
+    reconcileAlarm: vi.fn(),
+    inboundCallsHeldChanged: vi.fn(),
+  });
+  onLastBorrowReturned.mockImplementation(() => residency.checkBorrowedRpcStubs());
+  const keys = ["itx.first", "itx.second"];
+  const dispose = vi.fn();
+  const sockets = [];
+  for (const key of keys) {
+    sockets.push(await attach(key));
+    rpcStubs.lendRpcStub({
+      rpcStubKey: key, registration: registrations.get(key)!.pager,
+      stub: { invoke: async () => { throw Error("Network connection lost"); }, [Symbol.dispose]: dispose } as never,
+    });
+    residency.checkBorrowedRpcStubs();
+  }
+  expect(vi.getTimerCount()).toBe(1);
+  close(sockets[0]!, 1000);
+  expect(onLastBorrowReturned).not.toHaveBeenCalled();
+  expect(residency.busy()).toBe(true);
+  if (how === "replace") await attach(keys[1]!);
+  else if (how === "expiry") vi.advanceTimersByTime(30_000);
+  else if (how === "failure")
+    await expect(rpcStubs.invokeRpcStub(keys[1]!, [["read"]], { principal: null })).rejects.toThrow("offline");
+  else close(sockets[1]!, how === "drop" ? 1006 : 1000);
+  expect(dispose).toHaveBeenCalledTimes(2);
+  expect(rpcStubs.hasBorrowedRpcStubs()).toBe(false);
+  expect(residency.busy()).toBe(false);
+  expect(onLastBorrowReturned).toHaveBeenCalledOnce();
+  if (how === "drop") {
+    // The reconnect grace still protects the registration after the stub is gone.
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+    expect(unsets).toContainEqual([keys[1], "lost"]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", async () => {
   const { rpcStubs, attach, unsets, presence } = directory();
