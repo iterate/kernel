@@ -428,7 +428,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     if (held) console.info({ event: "secret.deleted", path, version: held.cell.version, revoked });
     const result = { path, ...(revoked !== undefined && { revoked }) };
     const events: SecretFact[] = nonce || (held && !this.#current())
-      ? [{ type: "events.iterate.com/secret/deleted", payload: { ...result, ...(nonce && { nonce }) } }]
+      ? [{ type: "events.iterate.com/secret/deleted", payload: { ...result, ...(nonce && { nonce }), ...(held?.public && { previous: held.public }) } }]
       : [];
     return { result, facts: events.length ? [{ path, events }] : [] };
   }
@@ -657,7 +657,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       proxy: "proxy" in record ? record.proxy.url : undefined,
     });
     await this.keepListed(path);
-    const fact = await this.#setFact(path, record, publicFields, imported, by, grant?.nonce);
+    const fact = await this.#setFact(path, record, publicFields, imported, by, grant?.nonce, current?.public);
     if (version <= (this.ctx.storage.kv.get<number>("deleted-through") ?? 0))
       throw codedError("SECRET_NOT_SET", deletedWhileStored(path));
     return fact;
@@ -681,6 +681,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     imported?: true,
     by?: PageCaller,
     nonce?: string,
+    previous?: Record<string, string>,
   ): Promise<SecretFact> {
     return {
       type: "events.iterate.com/secret/set",
@@ -692,6 +693,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         refreshSourceSha256:
           record.refresh?.kind === "worker" ? await sha256Hex(record.refresh.source) : undefined,
         public: publicFields,
+        ...(previous && { previous }),
         imported,
         placement: record.placement,
         operations: record.operations,
@@ -1236,7 +1238,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         throw new Error("This temporary sign-in is already in progress or has ended.");
       this.ctx.storage.kv.put("revoked", false);
     }
-    let granted: string | undefined;
+    let granted: string | undefined, metadata: Record<string, string> | undefined;
     let denied = false;
     let record: SecretRecord;
     try {
@@ -1253,6 +1255,8 @@ export class SecretDurableObject extends DurableObject<Env> {
             .clone()
             .json()
             .catch(() => null);
+          if (pending.options.clientAuth === "vault" && response.ok && isRecord(answer) && answer.public !== undefined)
+            metadata = v.parse(v.record(v.string(), v.string()), answer.public);
           granted = isRecord(answer) && typeof answer.scope === "string" ? answer.scope : undefined;
           return response;
         },
@@ -1278,7 +1282,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       return { refused: { code: "FORBIDDEN", message }, facts };
     }
     try {
-      return await this.#acceptGrant(path, pending, record, granted, programmatic ? null : by);
+      return await this.#acceptGrant(path, pending, record, granted, programmatic ? null : by, metadata);
     } catch (error) {
       // Once the version advances, the stored grant (or its delete) owns revocation.
       if (!pending.options.temporary || pending.basedOn !== this.#version()) throw error;
@@ -1287,7 +1291,7 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 
   async #acceptGrant(
-    path: string, pending: PendingAttempt, record: SecretRecord, granted: string | undefined, by: PageCaller,
+    path: string, pending: PendingAttempt, record: SecretRecord, granted: string | undefined, by: PageCaller, metadata?: Record<string, string>,
   ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal> {
     const scopes = (granted || pending.options.scope || "").split(/[\s,]+/).filter(Boolean);
     const refuse = (words: string) =>
@@ -1356,12 +1360,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
     let fact: SecretFact;
     try {
-      fact = await this.#write(path, record, { by, grant });
+      fact = await this.#write(path, record, { by, grant, public: metadata });
     } catch (error) {
       if (!(error instanceof GrantCancelled)) throw error;
       return refuse("The authorization was cancelled or the secret changed while the provider was answering.");
     }
-    return { result: { next: pending.options.next, scopes }, facts: [{ path, events: [fact] }] };
+    return { result: { next: pending.options.next, scopes }, facts: [{ path, events: [fact], ...(metadata && { storeFirst: true }) }] };
   }
 
   async #refuseGrant(
@@ -2256,6 +2260,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (this.#current()?.cell.nonce !== nonce) return [];
       const answerLost = error instanceof RefreshUnanswered;
       console.info({ event: "secret.refreshed", path, ok: false, answerLost, error: message });
       throw new RefreshFailed(

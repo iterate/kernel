@@ -1047,7 +1047,7 @@ export interface IterateContextApi {
     deleteIfProxy(path: string): Promise<{ path: string; deleted: boolean }>;
     describe(
       path: string,
-    ): Promise<{ path: string; set: boolean; proxy?: SecretProxy }>;
+    ): Promise<{ path: string; set: boolean } & Partial<Pick<SecretCatalogEntry, "proxy" | "public" | "urls">>>;
     list(): Promise<SecretCatalogEntry[]>;
     exportSealed(
       path: string,

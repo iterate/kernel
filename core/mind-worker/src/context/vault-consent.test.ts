@@ -1,24 +1,9 @@
-import { build } from "esbuild";
+import { worker } from "./fixtures/worker.ts";
 import { Miniflare } from "miniflare";
-import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { vaultClientUrl } from "iterate/secret-placeholder";
 import { expect, test } from "vitest";
 
 // Exercise the actual Worker RPC hop. Node Request accepts redirect modes that workerd rejects.
-async function worker(name: string, source: string, bindings: Record<string, unknown>) {
-  const contents = (await build({
-    stdin: { resolveDir: new URL("../../../", import.meta.url).pathname, contents: source },
-    bundle: true, write: false, platform: "neutral", format: "esm", target: "es2022",
-    mainFields: ["module", "main"], conditions: ["workerd", "worker", "browser"],
-    external: ["cloudflare:*", "node:*"],
-  })).outputFiles[0]!.text;
-  return { config: {
-    name, compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"],
-    manifest: { mainModule: "worker.js", modules: { "worker.js": { type: "esm" as const, contents } } },
-    ...bindings,
-  } };
-}
-
 test("the vault owns consent and redirects, the application sees only the policy query", async () => {
   const host = "iterate.example.com";
   const ITERATE = { type: "text", value: JSON.stringify({

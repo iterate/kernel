@@ -5,6 +5,7 @@ import { SECRET_OAUTH_CALLBACK_PATH, VAULT_POLICY_HEADER, vaultClientPath } from
 import { isMindControlPlaneHostname, VAULT_EXCHANGE } from "iterate/signed";
 import type { AuthService, SecretsService } from "iterate/workers";
 import * as v from "valibot";
+import { oauthProfile } from "./oauth-profile.ts";
 import { sealedText, unsealedText } from "./secret/key-ops.ts";
 import { isRecord, oauthTokenRequest, type SecretRecord } from "./secrets.ts";
 
@@ -18,10 +19,7 @@ const Client = v.strictObject({
   clientId: text, clientSecret: text, tokenEndpoint: https, authorizationEndpoint: https, policy: https,
   clientAuth: v.picklist(["client_secret_basic", "client_secret_post"]),
   urls: v.array(https),
-  ids: v.optional(v.array(v.pipe(text, v.regex(/^[a-z_]+\.id$/)))),
-  profiles: v.optional(v.array(v.strictObject({
-    url: https, fields: v.array(text), each: v.optional(text),
-  }))),
+  profile: v.optional(text),
 });
 
 // Validate at collection and again on use. Keep validation errors free of parsed material.
@@ -33,10 +31,6 @@ export function oauthClientOf(record: SecretRecord) {
     const client = v.parse(Client, { ...JSON.parse(config), clientSecret });
     if (!client.urls.length || client.urls.some(url => new URL(url).origin !== url)) throw Error();
     if (![new URL(client.tokenEndpoint).origin, ...client.urls].every(origin => record.urls.includes(origin))) throw Error();
-    for (const read of client.profiles ?? []) {
-      if (!client.urls.includes(new URL(read.url).origin) || Boolean(read.each) !== read.url.includes("{id}"))
-        throw Error();
-    }
     return client;
   } catch {
     throw Error("Invalid OAuth client configuration or resource pins");
@@ -65,44 +59,16 @@ export async function borrowClient(
   }));
 }
 
-// Project only selected scalar fields. A parent object never exposes its other fields.
-function project(value: unknown, paths: string[]): unknown {
-  if (Array.isArray(value)) return value.map((item) => project(item, paths));
-  if (!isRecord(value)) return paths.includes("") ? value : undefined;
-  const names = new Set(paths.filter(Boolean).map((p) => p.split(".")[0]));
-  return Object.fromEntries([...names].filter((name) => Object.hasOwn(value, name)).map((name) =>
-    [name, project(value[name], paths.filter((p) => p === name || p.startsWith(name + ".")).map((p) => p.slice(name.length + 1)))]));
-}
-
-function values(value: unknown, [key, ...rest]: string[]): string[] {
-  if (Array.isArray(value)) return value.flatMap((item) => values(item, [key, ...rest]));
-  if (key && isRecord(value)) return values(value[key], rest);
-  return !key && typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? [value] : [];
-}
-
-async function profilesOf(client: v.InferOutput<typeof Client>, token: string, ids: unknown, send: Send) {
-  const profiles: Record<string, unknown> = {};
-  let previous = ids;
-  for (const read of client.profiles ?? []) {
-    const items = new Set(read.each ? values(previous, read.each.split(".")) : [""]);
-    const results = await Promise.all([...items].map(async (item) => {
-      const url = read.url.replace("{id}", item);
-      if (!client.urls.includes(new URL(url).origin)) throw Error("Profile outside pin");
-      const response = await send(new Request(url, {
-        headers: { authorization: "Bearer " + token, accept: "application/json", "user-agent": "iterate-vault" },
-        redirect: "manual",
-      }));
-      const body = response.ok ? project(await response.json(), read.fields) : null;
-      profiles[url] = { status: response.status, body };
-      return body;
-    }));
-    previous = results;
-  }
-  return profiles;
-}
-
 const reply = (status: number, value: unknown = {}) =>
   Response.json(value, { status, headers: { "cache-control": "no-store" } });
+
+async function attempt(run: () => Promise<Response>) {
+  try { return await run(); } catch { return reply(502); }
+}
+
+function refusal({ status }: Response, denied = 403) {
+  return reply(status === 408 || status === 429 ? status : status >= 500 ? 502 : denied);
+}
 
 type ClientConfig = v.InferOutput<typeof Client>;
 type Consent = { loan: string; scope: string; redirect: string; state: string; challenge: string; until: number };
@@ -125,7 +91,7 @@ async function browser(
         !/^[A-Za-z0-9_-]{43}$/.test(challenge) || !loan || !state || state.length > 1024 ||
         get("redirect_uri") !== "https://" + redirectUri.hostname + SECRET_OAUTH_CALLBACK_PATH) return reply(400);
     const approval = await ask({ loan, hostname: redirectUri.hostname, grant: "authorize", scope: get("scope") });
-    if (!approval.ok) return reply(403);
+    if (!approval.ok) return refusal(approval);
     const { scope } = await approval.json<{scope: string}>();
     if (typeof scope !== "string") return reply(403);
     const tx = crypto.randomUUID();
@@ -162,6 +128,7 @@ export async function exchangeClient(
   request: Request, policy: Parameters<SecretsService["exchange"]>[1],
   deps: {
     auth: Pick<AuthService, "verify">;
+    loader: WorkerLoader;
     client(path: string): Promise<SecretRecord>;
     key: string;
     send: Send;
@@ -177,10 +144,10 @@ export async function exchangeClient(
       const client = oauthClientOf(record);
       // Replacing an app registration cannot redirect an outstanding grant or widen its pins.
       const binding = await sha256Hex(JSON.stringify([endpoint, client]));
-      const ask = (input: object) => policy(new Request(client.policy, {
+      const ask = (input: object) => attempt(() => policy(new Request(client.policy, {
         method: "POST", headers: { [VAULT_POLICY_HEADER]: path, "content-type": "application/json" },
         body: JSON.stringify(input), redirect: "manual",
-      }));
+      })));
       return { client, ask, binding };
     };
     if (request.method === "GET") {
@@ -223,20 +190,26 @@ export async function exchangeClient(
       scope = held.scope;
     }
     const context = { peer, loan, grant, id, scope };
-    if (!(await ask(context)).ok) return reply(403);
-    const send = deps.send;
-    const response = await send(oauthTokenRequest({ ...client, params: { grant_type: grant, ...params } }));
-    if (!response.ok) return reply(response.status === 429 ? 429 : response.status >= 500 ? 502 : 400);
-    const tokens: unknown = await response.json();
+    const authorized = await ask(context);
+    if (!authorized.ok) return refusal(authorized);
+    const tokenRequest = oauthTokenRequest({ ...client, params: { grant_type: grant, ...params } });
+    const response = await attempt(() => deps.send(tokenRequest));
+    if (!response.ok) return refusal(response, 400);
+    const tokens: unknown = await response.json().catch(() => null);
+    if (!tokens) return reply(502);
     if (!isRecord(tokens) || tokens.ok === false || typeof tokens.access_token !== "string" ||
         !/^[!-~]+$/.test(tokens.access_token)) return reply(400);
     const granted = typeof tokens.scope === "string" ? tokens.scope : undefined;
-    const ids = project(tokens, client.ids ?? []);
-    const profiles = initial ? await profilesOf(client, tokens.access_token, ids, send) : {};
-    if (!(await ask({ ...context, facts: { ids, profiles, scope: granted } })).ok) return reply(403);
+    const facts = client.profile ? await oauthProfile(deps.loader, { profile: client.profile, urls: input.urls },
+      tokens, { initial, requested: scope, scope: granted }, deps.send) : {};
+    if (facts === undefined) return reply(502);
+    if (!isRecord(facts)) return reply(403);
+    const approved = await ask({ ...context, facts });
+    if (!approved.ok) return refusal(approved);
+    const metadata = initial ? (await approved.json<{ public?: Record<string, string> }>()).public : undefined;
     const rotated = tokens.refresh_token;
     return reply(200, {
-      access_token: tokens.access_token, scope: granted,
+      access_token: tokens.access_token, scope: granted, public: metadata,
       ...(Number.isFinite(Number(tokens.expires_in)) && { expires_in: Number(tokens.expires_in) }),
       ...(typeof rotated === "string" && rotated && {
         refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: rotated, scope }) }),

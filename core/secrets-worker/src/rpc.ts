@@ -15,7 +15,7 @@ import { waitingApprovals } from "./waiting.ts";
 export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
   exchange(...[request, policy]: Parameters<SecretsService["exchange"]>) {
     return exchangeClient(request, policy, {
-      auth: this.env.AUTH,
+      auth: this.env.AUTH, loader: this.env.LOADER,
       send: (outbound) => fetchLeavingTheStack(this.env, outbound, { redirect: "manual" }),
       key: configOf(this.env).atRestKey.exposeSecret(),
       client: (path) => secretObject(this.env, path).oauthClient(path),
