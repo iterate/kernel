@@ -1127,7 +1127,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         if (typeof rpcStubKey !== "string")
           throw codedError("INVALID_INPUT", "rpcStubs.get(key) takes a stub's key, a string");
         return new RpcStubHandle((itxExpressionSteps) => {
-          this.#residency.pinCallStarted();
+          this.#residency.pinCallStarted("rpc-stub");
           return this.#rpcStubs
             .invokeRpcStub(rpcStubKey, itxExpressionSteps, this.#caller)
             .finally(() => this.#residency.pinCallEnded());
@@ -2305,6 +2305,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       registration: input.registration,
       stub: input.stub as BorrowedRpcStub,
     });
+    this.#residency.checkBorrowedRpcStubs();
   }
 }
 

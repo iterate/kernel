@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { untilBodyEnds } from "./answer-body.ts";
 import { UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS } from "./facet-host.ts";
 import { Residency } from "./residency.ts";
 
@@ -6,6 +7,11 @@ function fixture(name: string) {
   const reconcileAlarm = vi.fn();
   const inboundCallsHeldChanged = vi.fn();
   const reset = vi.fn(async () => []);
+  const hasBorrowedRpcStubs = vi.fn(() => false);
+  const rpcStubs = {
+    hasBorrowedRpcStubs,
+    returnBorrowedRpcStubs: vi.fn(() => { hasBorrowedRpcStubs.mockReturnValue(false); }),
+  };
   const residency = new Residency({
     name,
     facetHost: {
@@ -14,12 +20,12 @@ function fixture(name: string) {
       startFacetsTheLastIncarnationRan: vi.fn(),
       hasPinnedFacet: () => false,
     },
-    rpcStubs: { hasBorrowedRpcStubs: () => false, returnBorrowedRpcStubs: vi.fn() },
+    rpcStubs,
     scriptRunsInFlight: () => 0,
     reconcileAlarm,
     inboundCallsHeldChanged,
   });
-  return { residency, reconcileAlarm, inboundCallsHeldChanged, reset };
+  return { residency, rpcStubs, reconcileAlarm, inboundCallsHeldChanged, reset };
 }
 
 beforeEach(() => {
@@ -60,4 +66,75 @@ test("a root read postpones an existing facet sweep without keeping a timer", as
   await residency.alarmPassStarted(Date.now());
   expect(reset).toHaveBeenCalledOnce();
   expect(residency.deadlines()).toEqual({ unclaimedFacetSweep: null });
+});
+
+function withBorrowedStub() {
+  const { residency, rpcStubs } = fixture("/");
+  residency.pinCallStarted("rpc-stub");
+  rpcStubs.hasBorrowedRpcStubs.mockReturnValue(true);
+  residency.pinCallEnded();
+  return { residency, ...rpcStubs };
+}
+
+test("unrelated traffic cannot renew a borrowed stub's lease", () => {
+  const { residency, returnBorrowedRpcStubs } = withBorrowedStub();
+  for (let i = 0; i < 240; i++) {
+    residency.pinCallStarted();
+    residency.pinCallEnded();
+    vi.advanceTimersByTime(250);
+    if (i === 118) expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+    if (i === 119) expect(returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  }
+  expect(returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(residency.busy()).toBe(false);
+});
+
+test("expiry during a response waits for the body and the last overlapping call", async () => {
+  const { residency, returnBorrowedRpcStubs } = withBorrowedStub();
+  vi.advanceTimersByTime(25_000);
+  residency.pinCallStarted();
+  const response = untilBodyEnds(new Response("body"), () => residency.pinCallEnded()) as Response;
+  residency.pinCallStarted();
+  vi.advanceTimersByTime(10_000);
+  expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  residency.pinCallEnded();
+  expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  expect(await response.text()).toBe("body");
+  expect(returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  expect(residency.busy()).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([25_000, 35_000])("genuine use after %i ms renews the grace period", (delay) => {
+  const { residency, returnBorrowedRpcStubs } = withBorrowedStub();
+  residency.pinCallStarted();
+  vi.advanceTimersByTime(delay);
+  residency.pinCallStarted("rpc-stub");
+  residency.pinCallEnded();
+  vi.advanceTimersByTime(35_000);
+  residency.pinCallEnded();
+  vi.advanceTimersByTime(29_999);
+  expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+});
+
+test("a late page reply after the caller left is still released", () => {
+  const { residency, rpcStubs } = fixture("/");
+  rpcStubs.hasBorrowedRpcStubs.mockReturnValue(true);
+  residency.checkBorrowedRpcStubs();
+  vi.advanceTimersByTime(30_000);
+  expect(rpcStubs.returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  expect(residency.busy()).toBe(false);
+});
+
+test("a stub returned by the directory leaves no idle timer after the next call", () => {
+  const { residency, hasBorrowedRpcStubs, returnBorrowedRpcStubs } = withBorrowedStub();
+  residency.pinCallStarted();
+  hasBorrowedRpcStubs.mockReturnValue(false);
+  residency.pinCallEnded();
+  expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(residency.busy()).toBe(false);
 });

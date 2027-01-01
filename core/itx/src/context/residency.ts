@@ -67,28 +67,47 @@ export class Residency {
     this.#lastOutsideActivityEndedAt = Date.now();
   }
 
-  // Borrowed stubs keep the DO resident (workerd#6800); release after 30 s idle.
+  // Borrowed stubs keep the DO resident (workerd#6800). Only using a stub renews
+  // the 30 s grace period. Other calls may hold a response open across expiry,
+  // but a stream of unrelated requests must not keep a loan alive forever.
   #pinReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  #pinReleaseDue = false;
   #pinCallsInFlight = 0;
 
-  pinCallStarted(): void {
+  pinCallStarted(using?: "rpc-stub"): void {
     this.#pinCallsInFlight += 1;
+    if (using === "rpc-stub") this.#cancelPinRelease();
+  }
+
+  #cancelPinRelease(): void {
     clearTimeout(this.#pinReleaseTimer);
     this.#pinReleaseTimer = undefined;
+    this.#pinReleaseDue = false;
   }
 
   pinCallEnded(): void {
     this.#pinCallsInFlight -= 1;
-    if (this.#pinCallsInFlight > 0) return;
-    if (!this.#deps.rpcStubs.hasBorrowedRpcStubs()) return;
-    this.#pinReleaseTimer = setTimeout(() => {
-      this.#pinReleaseTimer = undefined;
-      this.#releasePins();
-    }, 30_000);
+    this.checkBorrowedRpcStubs();
   }
 
-  #releasePins(): void {
-    this.#deps.rpcStubs.returnBorrowedRpcStubs();
+  // Also called for a late page reply after its caller has already left.
+  checkBorrowedRpcStubs(): void {
+    if (this.#pinCallsInFlight > 0) return;
+    if (!this.#deps.rpcStubs.hasBorrowedRpcStubs()) {
+      this.#cancelPinRelease();
+      return;
+    }
+    if (this.#pinReleaseDue) {
+      this.#pinReleaseDue = false;
+      this.#deps.rpcStubs.returnBorrowedRpcStubs();
+      return;
+    }
+    if (this.#pinReleaseTimer !== undefined) return;
+    this.#pinReleaseTimer = setTimeout(() => {
+      this.#pinReleaseTimer = undefined;
+      this.#pinReleaseDue = true;
+      this.checkBorrowedRpcStubs();
+    }, 30_000);
   }
 
   #unclaimedFacetSweepArmedFor: number | null = null;

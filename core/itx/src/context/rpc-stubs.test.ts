@@ -800,7 +800,7 @@ test("a retained target streams without re-entering the directory or pinning eac
   const { gadget } = await host.retain();
   for (let i = 0; i < 64; ++i) expect(await gadget.read(i)).toBe(i);
   expect(invoke).toHaveBeenCalledOnce();
-  expect(pins.pinCallStarted).toHaveBeenCalledOnce();
+  expect(pins.pinCallStarted).toHaveBeenCalledExactlyOnceWith("rpc-stub");
   expect(pins.pinCallEnded).toHaveBeenCalledOnce();
   const done = lease.ended();
   gadget[Symbol.dispose]();

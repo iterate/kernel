@@ -447,7 +447,7 @@ export class RpcStubDirectory {
       const cancelled = Promise.withResolvers<never>();
       const stop = () => cancelled.reject(codedError("RPC_STUB_OFFLINE", "Registration ended"));
       signal.addEventListener("abort", stop, { once: true });
-      pins.pinCallStarted();
+      pins.pinCallStarted("rpc-stub");
       try {
         const invoked = this.invokeRpcStub(key, steps, caller, signal).then((result) => {
           if (signal.aborted) {
