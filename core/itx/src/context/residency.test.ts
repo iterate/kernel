@@ -150,3 +150,34 @@ test("an unrelated active call does not retain an empty loan timer", () => {
   expect(residency.busy()).toBe(false);
   expect(returnBorrowedRpcStubs).not.toHaveBeenCalled();
 });
+
+test("an unread body can still be read later and releases the original RPC then", async () => {
+  const dispose = vi.fn(), ended = vi.fn();
+  const source = Object.assign(new Response("answer"), { [Symbol.dispose]: dispose });
+  const res = untilBodyEnds(source, ended) as Response;
+  vi.advanceTimersByTime(61_000);
+  expect(ended).toHaveBeenCalledWith("unread");
+  expect(dispose).not.toHaveBeenCalled();
+  expect(await res.text()).toBe("answer");
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(ended).toHaveBeenCalledTimes(1);
+});
+
+test("a waiting reader keeps a slow stream, cancellation finishes before disposal", async () => {
+  const dispose = vi.fn(), ended = vi.fn();
+  const done = Promise.withResolvers<void>();
+  const stream = new ReadableStream<Uint8Array>({ cancel: () => done.promise });
+  const res = untilBodyEnds(Object.assign(stream, { [Symbol.dispose]: dispose }), ended) as ReadableStream;
+  const reader = res.getReader();
+  const waiting = reader.read();
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(ended).not.toHaveBeenCalled();
+  const cancel = reader.cancel();
+  expect((await waiting).done).toBe(true);
+  expect(dispose).not.toHaveBeenCalled();
+  done.resolve();
+  await cancel;
+  expect(ended).toHaveBeenCalledWith("cancelled");
+  expect(ended).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+});

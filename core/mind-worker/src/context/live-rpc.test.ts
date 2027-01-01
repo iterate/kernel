@@ -12,6 +12,7 @@ import { itxScope } from "../lib/src/sdk/itx-scope.ts";
 import { walkUnderCause } from "../lib/src/sdk/call-with-cause.ts";
 import { InvokeHandle } from "iterate/expression";
 import { itxAnswerDetachedFromSession, rpcSuccess, walkSteps } from "../itx/src/context/dispatch.ts";
+import { untilBodyEnds } from "../itx/src/context/answer-body.ts";
 import { DurableObjectNameCodec } from "../itx/src/context/paths.ts";
 import { IterateContextRpcTarget } from "../itx/src/iterate-context.ts";
 import { SessionTeardown } from "../itx/src/session.ts";
@@ -45,6 +46,27 @@ export class Room extends DurableObject {
   async fromProducer() { return await this.env.ROOM.getByName("producer").tracked(); }
   async released() { return await this.env.ROOM.getByName("producer").releaseCount(); }
   releaseCount() { return this.#released; }
+  #ended = 0;
+  response() {
+    const response = new Response("live answer", { headers: { "content-type": "text/event-stream" } });
+    Object.defineProperty(response, Symbol.dispose, { value: () => this.#ended++ });
+    return response;
+  }
+  bodyEnds() { return this.#ended; }
+  #cancelled = 0;
+  late(raw) {
+    let left = 100;
+    const stream = new ReadableStream({
+      async pull(out) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (left-- > 0) out.enqueue(new Uint8Array(1024));
+        else out.close();
+      },
+      cancel: () => { this.#cancelled++; },
+    });
+    return raw ? stream : new Response(stream);
+  }
+  cancelled() { return this.#cancelled; }
   #opened = 0;
   open() { this.#opened++; return new Counter(); }
   wrapped() { return { counter: this.open() }; }
@@ -71,7 +93,7 @@ export class Room extends DurableObject {
   // Only stand in for the room's routing.
   async invokeSafe(expression, args) {
     const { value } = await walkSteps({ value: this, receiver: undefined }, expression.slice(1));
-    return rpcSuccess(itxAnswerDetachedFromSession(value, expression, args));
+    return rpcSuccess(untilBodyEnds(itxAnswerDetachedFromSession(value, expression, args), () => {}));
   }
 }
 
@@ -111,6 +133,25 @@ export default {
         afterRelease = await call("released");
       }
       const live = { first, second, whileHeld, afterRelease };
+      const body = await (await call("response")).text();
+      let bodyEnds = await call("bodyEnds");
+      for (let i = 0; i < 20 && !bodyEnds; ++i) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        bodyEnds = await call("bodyEnds");
+      }
+      const teardown = new SessionTeardown();
+      const viewer = new IterateContextRpcTarget(
+        env.ROOM, DurableObjectNameCodec.address("/"), teardown,
+        p => ctx.waitUntil(p), { principal: null },
+      );
+      const late = [true, false].map(raw => viewer.invoke(["itx", ["late", raw]]));
+      teardown.disposeAll();
+      await Promise.all(late);
+      let cancelled = await call("cancelled");
+      for (let i = 0; i < 50 && cancelled < 2; ++i) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        cancelled = await call("cancelled");
+      }
       using bare = await call("open");
       using wrapped = await call("wrapped");
       const twice = async counter => [await counter.increment(), await counter.increment()];
@@ -137,7 +178,7 @@ export default {
       let rejected = false;
       try { await left.draw("stale"); } catch { rejected = true; }
       marks.push(await right.draw("three"));
-      return Response.json({ live, counts, opened: await call("opened"), marks, rejected, closed: await call("closed") });
+      return Response.json({ live, body, bodyEnds, cancelled, counts, opened: await call("opened"), marks, rejected, closed: await call("closed") });
     } finally {
       client.close();
     }
@@ -177,6 +218,9 @@ test("a live answer keeps its identity and callbacks across Cap'n Web and the co
     if (!response.ok) throw new Error(await response.text());
     expect(await response.json()).toEqual({
       live: { first: 1, second: 2, whileHeld: 0, afterRelease: 1 },
+      body: "live answer",
+      bodyEnds: 1,
+      cancelled: 2,
       counts: {
         bare: [1, 2],
         wrapped: [1, 2],

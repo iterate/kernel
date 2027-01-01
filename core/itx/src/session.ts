@@ -121,7 +121,7 @@ export type SessionLendEnd = "replaced" | "disconnected" | "revoked";
 type Undo = { dispose(reason?: SessionLendEnd): void; drop?(): void; readonly registration?: string; readonly lostPager?: string; listed?: boolean };
 
 export class SessionTeardown {
-  readonly #undoByKey = new Map<string, Undo>();
+  readonly #undoByKey = new Map<string | symbol, Undo>();
   #over = false;
   peer?: SessionPeer;
   lostPager(key: string): string | undefined {
@@ -131,7 +131,7 @@ export class SessionTeardown {
     const lend = this.#undoByKey.get(key);
     return lend?.listed ? lend.registration : undefined;
   }
-  add(key: string, undo: Undo): { dispose(): void } {
+  add(key: string | symbol, undo: Undo): { dispose(): void } {
     if (this.#over) {
       undo.dispose("disconnected");
       return { dispose: () => {} };

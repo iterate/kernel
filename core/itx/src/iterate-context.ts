@@ -1,6 +1,6 @@
 import { RpcPromise as CapnwebRpcPromise, RpcStub as CapnwebRpcStub, RpcTarget } from "capnweb";
 import * as v from "valibot";
-import { codedError, gadgetKind, gadgetOfLend, gadgetPresentation, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
+import { codedError, gadgetKind, gadgetOfLend, gadgetPresentation, ITERATE_CAUSE_HEADER, loopLimitOf, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import * as cloudflareWorkers from "cloudflare:workers";
 import {
   canonicalItxExpressionPrefix,
@@ -286,11 +286,17 @@ export class IterateContextRpcTarget extends RpcTarget {
   }
 
   async #answered(answer: unknown): Promise<unknown> {
+    const session = this.#detachAnswers ? undefined : this.#sessionTeardown;
+    if (answer instanceof ReadableStream && session)
+      return forwardedBody(answer, answer, session);
     if (!(answer instanceof Response)) return answer;
     const refused = await loopLimitOf(answer);
-    if (refused) throw refused;
+    if (refused) {
+      releaseRpcSessions([answer]);
+      throw refused;
+    }
     if (!answer.body) return answer;
-    return rpcResponseOf(answer);
+    return rpcResponseOf(answer, session);
   }
 
   async #dispatch(call: ItxExpressionInput, args: unknown[]): Promise<unknown> {
@@ -961,26 +967,60 @@ function isBufferableRpcResponse(answer: Response): boolean {
 }
 
 // Workaround: buffer <=64 KiB or use a pull stream so workerd preserves chunk order without hang-detector trips.
-export async function rpcResponseOf(answer: Response): Promise<Response> {
+export async function rpcResponseOf(answer: Response, session?: SessionTeardown): Promise<Response> {
   if (!answer.body) return answer;
-  const reader = answer.body.getReader();
+  return new Response(await forwardedBody(answer.body, answer, session), answer);
+}
+
+async function forwardedBody(
+  body: ReadableStream<Uint8Array>,
+  answer: Response | ReadableStream<Uint8Array>,
+  session?: SessionTeardown,
+) {
+  const reader = body.getReader();
+  // The wrapper won't carry the original RPC's disposer. Keep that call
+  // until the body ends. A socket can disappear while we await the headers,
+  // before a remote reader exists to send a cancel of its own.
+  let released = false;
+  let cancellation: Promise<void> | undefined;
+  const release = () => {
+    if (released) return;
+    released = true;
+    watching?.dispose();
+    reader.releaseLock();
+    releaseRpcSessions([answer]);
+  };
+  const cancel = (reason?: unknown) => {
+    if (released) return;
+    return cancellation ??= reader.cancel(reason).finally(release);
+  };
+  // add() runs the cleanup immediately for an already closed session.
+  const watching = session?.add(Symbol(), {
+    dispose(reason) {
+      if (reason === "disconnected") void cancel()?.catch(() => {});
+    },
+  });
+  const finishRead = () => {
+    if (!cancellation) release();
+  };
   const buffered: Uint8Array[] = [];
   let size = 0;
-  if (isBufferableRpcResponse(answer)) {
+  if (answer instanceof Response && isBufferableRpcResponse(answer)) {
+    if (cancellation) return null;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) {
-          reader.releaseLock();
-          if (size === 0) return new Response(null, answer);
-          if (buffered.length === 1) return new Response(buffered[0], answer);
+          finishRead();
+          if (size === 0) return null;
+          if (buffered.length === 1) return buffered[0];
           const merged = new Uint8Array(size);
           let at = 0;
           for (const chunk of buffered) {
             merged.set(chunk, at);
             at += chunk.byteLength;
           }
-          return new Response(merged, answer);
+          return merged;
         }
         if (value && value.byteLength > 0) {
           buffered.push(value);
@@ -989,13 +1029,14 @@ export async function rpcResponseOf(answer: Response): Promise<Response> {
         }
       }
     } catch (error) {
-      reader.releaseLock();
+      finishRead();
       throw error;
     }
   }
   let index = 0;
-  const ordered = new ReadableStream<Uint8Array>({
-    async pull(controller) {
+  const source = {
+    async pull(controller: ReadableStreamDefaultController<Uint8Array> | ReadableByteStreamController) {
+      if (cancellation) return controller.close();
       if (index < buffered.length) {
         controller.enqueue(buffered[index++]!);
         return;
@@ -1004,24 +1045,18 @@ export async function rpcResponseOf(answer: Response): Promise<Response> {
         const { done, value } = await reader.read();
         if (done) {
           controller.close();
-          reader.releaseLock();
+          finishRead();
         } else if (value) {
           controller.enqueue(value);
         }
       } catch (error) {
-        reader.releaseLock();
+        finishRead();
         throw error;
       }
     },
-    cancel(reason) {
-      return reader.cancel(reason).finally(() => {
-        try {
-          reader.releaseLock();
-        } catch {
-          // already released
-        }
-      });
-    },
-  });
-  return new Response(ordered, answer);
+    cancel,
+  };
+  return answer instanceof Response
+    ? new ReadableStream<Uint8Array>(source)
+    : new ReadableStream({ ...source, type: "bytes" }, { highWaterMark: 0 });
 }
