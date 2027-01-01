@@ -163,6 +163,30 @@ test("an unread body can still be read later and releases the original RPC then"
   expect(ended).toHaveBeenCalledTimes(1);
 });
 
+test("workerd releasing an unclaimed answer cancels the source and clears its timer", async () => {
+  const dispose = vi.fn(), ended = vi.fn(), cancel = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({ cancel });
+  const res = untilBodyEnds(Object.assign(new Response(stream), { [Symbol.dispose]: dispose }), ended) as Disposable;
+  res[Symbol.dispose]();
+  res[Symbol.dispose]();
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(ended).toHaveBeenCalledExactlyOnceWith("cancelled");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("releasing the answer cannot take a stream away from its reader", async () => {
+  const ended = vi.fn();
+  const res = untilBodyEnds(new Response("slow"), ended) as Response & Disposable;
+  const reader = res.body!.getReader();
+  res[Symbol.dispose]();
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("slow");
+  expect((await reader.read()).done).toBe(true);
+  expect(ended).toHaveBeenCalledExactlyOnceWith("unread");
+});
+
 test("a waiting reader keeps a slow stream, cancellation finishes before disposal", async () => {
   const dispose = vi.fn(), ended = vi.fn();
   const done = Promise.withResolvers<void>();

@@ -67,6 +67,15 @@ export class Room extends DurableObject {
     return raw ? stream : new Response(stream);
   }
   cancelled() { return this.#cancelled; }
+  #headers = Promise.withResolvers();
+  #asked = 0;
+  async afterClose(raw) {
+    this.#asked++;
+    await this.#headers.promise;
+    return this.late(raw);
+  }
+  asked() { return this.#asked; }
+  sendHeaders() { this.#headers.resolve(); }
   #opened = 0;
   open() { this.#opened++; return new Counter(); }
   wrapped() { return { counter: this.open() }; }
@@ -110,6 +119,21 @@ class Sink extends RpcTarget {
 
 export default {
   async fetch(req, env, ctx) {
+    // Returning from this Worker destroys its execution context before the room answers.
+    // There is no reader left on that side to clean up either RPC.
+    if (new URL(req.url).pathname === "/leave") {
+      const room = env.ROOM.getByName("abandoned");
+      for (const raw of [true, false])
+        void room.invokeSafe(["itx", ["afterClose", raw]], []).catch(() => {});
+      return Response.json(await room.asked());
+    }
+    if (new URL(req.url).pathname === "/finish") {
+      const room = env.ROOM.getByName("abandoned");
+      await room.sendHeaders();
+      for (let i = 0; i < 50 && await room.cancelled() < 2; ++i)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      return Response.json(await room.cancelled());
+    }
     const target = new IterateContextRpcTarget(
       env.ROOM, DurableObjectNameCodec.address("/"), new SessionTeardown(),
       p => ctx.waitUntil(p), { principal: null }, undefined, true,
@@ -214,6 +238,10 @@ test("a live answer keeps its identity and callbacks across Cap'n Web and the co
   });
   try {
     await runtime.ready;
+    const left = await runtime.dispatchFetch("https://mind.example/leave");
+    expect(await left.json()).toBe(2);
+    const finish = await runtime.dispatchFetch("https://mind.example/finish");
+    expect(await finish.json()).toBe(2);
     const response = await runtime.dispatchFetch("https://mind.example/");
     if (!response.ok) throw new Error(await response.text());
     expect(await response.json()).toEqual({

@@ -9,11 +9,23 @@ export function untilBodyEnds(
   ended: (how: BodyEnd | null) => void,
   unreadAfterMs = ANSWER_BODY_UNREAD_AFTER_MS,
 ): unknown {
+  let result: Response | ReadableStream<Uint8Array>;
   if (answer instanceof Response && answer.body)
-    return new Response(watched(answer.body, answer, ended, unreadAfterMs), answer);
-  if (answer instanceof ReadableStream) return watched(answer, answer, ended, unreadAfterMs);
-  ended(null);
-  return answer;
+    result = new Response(watched(answer.body, answer, ended, unreadAfterMs), answer);
+  else if (answer instanceof ReadableStream) result = watched(answer, answer, ended, unreadAfterMs);
+  else {
+    ended(null);
+    return answer;
+  }
+  // The calling Worker can be gone before these headers exist. In that case
+  // workerd releases rpcSuccess without ever taking a reader. Once it owns
+  // the stream, the reader alone decides when to finish, however slow it is.
+  const body = result instanceof Response ? result.body! : result;
+  return Object.defineProperty(result, Symbol.dispose, {
+    value() {
+      if (!body.locked) void body.cancel().catch(() => {});
+    },
+  });
 }
 
 function watched(
