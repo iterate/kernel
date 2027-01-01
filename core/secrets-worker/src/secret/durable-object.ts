@@ -351,8 +351,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       [V in SecretVerb]: (input: SecretVerbs[V]["input"]) => Promise<SecretVerbs[V]["answer"]>;
     } = {
       set: (input) => this.#set(path, input),
-      delete: () => this.#delete(path),
-      deleteIfProxy: () => this.#deleteIfProxy(path),
+      delete: (options) => this.#delete(path, options),
       describe: () => this.#describe(path),
       importSealed: (input) => this.#importSealed(path, input.cell, input.proof),
       exportSealed: (input) => this.#exportSealed(path, input.proof, input.until),
@@ -401,11 +400,18 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  async #delete(path: string): Promise<SecretAnswer<{ path: string; revoked?: boolean }>> {
+  async #delete(path: string, options?: { ifVersion: number }): Promise<SecretAnswer<{ path: string; revoked?: boolean }>> {
     this.#pathOf(path);
     const held = this.#current();
     const done = this.ctx.storage.kv.get<Completed>("completed");
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
+    if (options !== undefined) {
+      // Compare and remove in one turn. A refresh preserves the version, a replacement changes it.
+      const now = Date.now(), form = this.ctx.storage.kv.get<Collecting>("collecting");
+      if (!held || held.cell.version !== options?.ifVersion || held.cell.version !== this.#version() ||
+          (pending && !pending.ended && pending.until > now) || (form && form.until > now))
+        throw codedError("INVALID_INPUT", "Secret changed or a replacement is in progress");
+    }
     // Keep the outcome, never the token, if the provider cannot confirm revocation.
     // This also covers a delete while the provider is still exchanging the code.
     let revoked = this.ctx.storage.kv.get<boolean>("revoked");
@@ -433,23 +439,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { result, facts: events.length ? [{ path, events }] : [] };
   }
 
-  // Synchronous look-and-drop so a concurrent write/attempt cannot race between check and delete.
-  async #deleteIfProxy(path: string): Promise<SecretAnswer<{ path: string; deleted: boolean }>> {
-    this.#pathOf(path);
-    const held = this.#current();
-    const now = Date.now();
-    const attempt = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    const form = this.ctx.storage.kv.get<Collecting>("collecting");
-    const byProxy =
-      held?.cell.byProxy === true &&
-      this.#version() === held.cell.version &&
-      !(attempt && !attempt.ended && attempt.until > now) &&
-      !(form && form.until > now);
-    if (!byProxy) return { result: { path, deleted: false }, facts: [] };
-    const { facts } = await this.#delete(path);
-    return { result: { path, deleted: true }, facts };
-  }
-
   async #describe(path: string): Promise<SecretDescription> {
     this.#pathOf(path);
     const current = this.#current();
@@ -458,6 +447,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     return {
       path,
       set: true,
+      version: cell.version,
       urls: cell.urls,
       ...(cell.refresh && { refresh: cell.refresh.kind }),
       public: current.public,

@@ -211,6 +211,7 @@ export type SecretRefusal = {
 
 export type SecretDescription = {
   path: string;
+  version?: number;
   set: boolean;
   urls?: string[];
   refresh?: SecretRefresh["kind"];
@@ -234,8 +235,7 @@ export type SecretOAuthResult =
 
 export type SecretVerbs = {
   set: { input: unknown; answer: SecretAnswer<{ path: string }> };
-  delete: { input: undefined; answer: SecretAnswer<{ path: string; revoked?: boolean }> };
-  deleteIfProxy: { input: undefined; answer: SecretAnswer<{ path: string; deleted: boolean }> };
+  delete: { input: { ifVersion: number } | undefined; answer: SecretAnswer<{ path: string; revoked?: boolean }> };
   describe: { input: undefined; answer: SecretDescription };
   importSealed: { input: { cell: string; proof: string }; answer: SecretAnswer<{ path: string }> };
   exportSealed: {

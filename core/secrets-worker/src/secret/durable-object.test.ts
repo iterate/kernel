@@ -21,6 +21,19 @@ const PATH = "/secrets/gmail";
 const MEMBER = "key-member";
 const UNCHECKED = "key-member-unchecked";
 
+test("a conditional deletion cannot remove the replacement at the same path", async () => {
+  const { secret } = await vault();
+  const describe = () => secret.secret(PATH, "describe", undefined) as Promise<{ set: boolean; version: number }>;
+  const { version } = await describe();
+  await secret.secret(PATH, "set", { material: "replacement", urls: ["https://example.com"] });
+  await expect(secret.secret(PATH, "delete", { ifVersion: version })).rejects.toThrow("Secret changed");
+  const changed = await describe();
+  expect(changed.set).toBe(true);
+  expect(changed.version).toBeGreaterThan(version);
+  await secret.secret(PATH, "delete", { ifVersion: changed.version });
+  expect((await describe()).set).toBe(false);
+});
+
 test("a matching request is held at once with its fact, and the wait call sends it once with the real value", async () => {
   const { secret, sent, approve } = await vault();
   const first = await secret.fetch(gmailPost("hello"));
@@ -919,7 +932,7 @@ async function temporaryLogin(revoke = 200, add = async () => {}) {
       clientId: "another", authorizationEndpoint: issuer + "/authorize", tokenEndpoint: issuer + "/token",
     }),
     status: () => secret.secret(PATH, "oauthResult", { nonce }),
-    drop: () => secret.secret(PATH, "delete", {}),
+    drop: () => secret.secret(PATH, "delete", undefined),
   };
 }
 

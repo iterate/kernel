@@ -1043,11 +1043,10 @@ export interface IterateContextApi {
       | { status: "unavailable" }
     >;
     oauthCallbackUrl(): Promise<string>;
-    delete(path: string): Promise<{ path: string; revoked?: boolean }>;
-    deleteIfProxy(path: string): Promise<{ path: string; deleted: boolean }>;
+    delete(path: string, options?: { ifVersion: number }): Promise<{ path: string; revoked?: boolean }>;
     describe(
       path: string,
-    ): Promise<{ path: string; set: boolean } & Partial<Pick<SecretCatalogEntry, "proxy" | "public" | "urls">>>;
+    ): Promise<{ path: string; set: boolean; version?: number } & Partial<Pick<SecretCatalogEntry, "proxy" | "public" | "urls">>>;
     list(): Promise<SecretCatalogEntry[]>;
     exportSealed(
       path: string,

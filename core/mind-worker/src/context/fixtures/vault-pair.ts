@@ -46,7 +46,8 @@ export async function vaultPair() {
       }
       if (req.method === "PUT") {
         const [side, ...args] = JSON.parse(await req.text(), (_, v) => v?.__bytes ? Uint8Array.from(v.__bytes) : v);
-        return Response.json(await env[side].secret(...args));
+        try { return Response.json(await env[side].secret(...args)); }
+        catch (error) { return Response.json({ code: error.code, message: error.message }, { status: 400 }); }
       }
       req = new Request(req);
       req.headers.set("sec-fetch-mode", "navigate");
@@ -91,7 +92,13 @@ export async function vaultPair() {
     },
   });
   const runtime = new Miniflare({ workers: [driver, await vault("issuer", owner), await vault("borrower", guest)] });
-  const call = async (...args: unknown[]) => (await runtime.dispatchFetch("https://test.example", { method: "PUT", body: JSON.stringify(args, (_, v) => v instanceof Uint8Array ? { __bytes: [...v] } : v) })).json();
+  const call = async (...args: unknown[]) => {
+    const body = JSON.stringify(args, (_, v) => v instanceof Uint8Array ? { __bytes: [...v] } : v);
+    const response = await runtime.dispatchFetch("https://test.example", { method: "PUT", body });
+    if (response.ok) return response.json();
+    const { code, message } = await response.json() as { code?: string; message: string };
+    throw Object.assign(Error(message), { code });
+  };
   const visit = async (url: string, cookie = "") => runtime.dispatchFetch(url, { redirect: "manual", headers: {
     accept: "text/html", cookie, [ITX_PRINCIPAL_HEADER]: JSON.stringify({ actor: "member" }),
     [ITX_PERSON_HEADER]: JSON.stringify({ userId: "member", method: "email", name: "Member", email: "member@example.com" }),
