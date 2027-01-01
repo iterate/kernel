@@ -20,7 +20,7 @@ async function profileBody(response: Response) {
 // supplied in an exchange request. Credentials stay inside this invocation of the vault.
 export async function oauthProfile(
   loader: WorkerLoader, client: { profile: string; urls: string[] }, tokens: Record<string, unknown>,
-  input: { initial: boolean; requested: string; scope?: string }, send: (req: Request) => Promise<Response>,
+  secrets: (string | undefined)[], input: { initial: boolean; requested: string; scope?: string }, send: (req: Request) => Promise<Response>,
 ) {
   const source = `import { WorkerEntrypoint } from "cloudflare:workers";
     export class Profile extends WorkerEntrypoint {
@@ -30,12 +30,17 @@ export async function oauthProfile(
     compatibilityDate: COMPATIBILITY_DATE, mainModule: "profile.js", modules: { "profile.js": source },
     globalOutbound: null, limits: { cpuMs: 500, subRequests: 128 },
   }));
-  const credentials = [tokens.access_token, tokens.refresh_token, tokens.id_token]
-    .filter((s): s is string => typeof s === "string" && !!s);
+  // Compare JSON with JSON, including escaped characters in opaque credentials.
+  const credentials = [...secrets, tokens.access_token, tokens.refresh_token, tokens.id_token]
+    .filter((s): s is string => typeof s === "string" && !!s).map(s => JSON.stringify(s).slice(1, -1));
+  const checked = <T>(data: T) => {
+    const text = JSON.stringify(data);
+    if (credentials.some(token => text.includes(token))) throw Error();
+    return data;
+  };
   const ids: Record<string, string> = {};
   for (const [key, value] of Object.entries(tokens))
-    if (key !== "__proto__" && isRecord(value) && typeof value.id === "string" && /^[\w-]{1,128}$/.test(value.id) &&
-        !credentials.includes(value.id)) ids[key] = value.id;
+    if (key !== "__proto__" && isRecord(value) && typeof value.id === "string" && /^[\w-]{1,128}$/.test(value.id)) ids[key] = value.id;
   let transient = false, active = input.initial, remaining = 104;
   const read = async (url: string) => {
     const u = new URL(url);
@@ -49,10 +54,7 @@ export async function oauthProfile(
       if (status === 408 || status === 429 || status >= 500) throw Error();
       if (status >= 300 && status < 400) throw Error();
       if (!response.ok) return { status, body: null };
-      const body = await profileBody(response);
-      const text = JSON.stringify(body);
-      if (credentials.some(token => text.includes(token))) throw Error();
-      return { status, body };
+      return { status, body: checked(await profileBody(response)) };
     } catch {
       transient = true;
       throw Error("Profile unavailable");
@@ -60,7 +62,7 @@ export async function oauthProfile(
   };
   try {
     const profile = worker.getEntrypoint<Profile>("Profile");
-    const result = await profile.run({ ...input, ids }, read);
+    const result = await profile.run(checked({ ...input, ids }), read);
     return transient ? undefined : result;
   } catch {
     return transient ? undefined : null;

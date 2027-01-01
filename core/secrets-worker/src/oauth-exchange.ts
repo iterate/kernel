@@ -201,7 +201,8 @@ export async function exchangeClient(
         !/^[!-~]+$/.test(tokens.access_token)) return reply(400);
     const granted = typeof tokens.scope === "string" ? tokens.scope : undefined;
     const facts = client.profile ? await oauthProfile(deps.loader, { profile: client.profile, urls: input.urls },
-      tokens, { initial, requested: scope, scope: granted }, deps.send) : {};
+      tokens, [client.clientSecret, params.code, params.code_verifier, params.refresh_token],
+      { initial, requested: scope, scope: granted }, deps.send) : {};
     if (facts === undefined) return reply(502);
     if (!isRecord(facts)) return reply(403);
     const approved = await ask({ ...context, facts });
