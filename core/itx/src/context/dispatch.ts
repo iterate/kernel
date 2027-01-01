@@ -1,5 +1,5 @@
 import { RpcTarget } from "capnweb";
-import { RpcTarget as WorkerRpcTarget } from "cloudflare:workers";
+import { RpcStub as NativeRpcStub, RpcTarget as WorkerRpcTarget } from "cloudflare:workers";
 import {
   InvokeHandle,
   normalizedItxExpression,
@@ -129,6 +129,9 @@ export function rpcSuccess(data: unknown) {
   return {
     ok: true as const,
     data,
+    // The receiver sees a native stub for local targets too. Only a forwarded
+    // stub can outlive disposal of this envelope via an independent dup().
+    forwardedStub: data instanceof NativeRpcStub,
     [Symbol.dispose]() {
       if (!live) return;
       live = false;

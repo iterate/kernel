@@ -11,7 +11,7 @@ import { newWebSocketRpcSession, RpcStub } from "capnweb";
 import { itxScope } from "../lib/src/sdk/itx-scope.ts";
 import { walkUnderCause } from "../lib/src/sdk/call-with-cause.ts";
 import { InvokeHandle } from "iterate/expression";
-import { itxAnswerDetachedFromSession, walkSteps } from "../itx/src/context/dispatch.ts";
+import { itxAnswerDetachedFromSession, rpcSuccess, walkSteps } from "../itx/src/context/dispatch.ts";
 import { DurableObjectNameCodec } from "../itx/src/context/paths.ts";
 import { IterateContextRpcTarget } from "../itx/src/iterate-context.ts";
 import { SessionTeardown } from "../itx/src/session.ts";
@@ -33,6 +33,18 @@ class Editor extends RpcTarget {
 }
 
 export class Room extends DurableObject {
+  // A factory (e.g. repos.get) can pass a native stub through this room.
+  // Its caller still owns a live handle when the outer answer is released.
+  #released = 0;
+  tracked() {
+    const release = () => this.#released++;
+    return new class extends Counter {
+      [Symbol.dispose]() { release(); }
+    }();
+  }
+  async fromProducer() { return await this.env.ROOM.getByName("producer").tracked(); }
+  async released() { return await this.env.ROOM.getByName("producer").releaseCount(); }
+  releaseCount() { return this.#released; }
   #opened = 0;
   open() { this.#opened++; return new Counter(); }
   wrapped() { return { counter: this.open() }; }
@@ -56,10 +68,10 @@ export class Room extends DurableObject {
   closed() { return this.#closed; }
   edit({ sink }) { return new Editor(sink, () => this.#closed++); }
 
-  // Only stand in for the room's routing and response envelope.
+  // Only stand in for the room's routing.
   async invokeSafe(expression, args) {
     const { value } = await walkSteps({ value: this, receiver: undefined }, expression.slice(1));
-    return { ok: true, data: itxAnswerDetachedFromSession(value, expression, args) };
+    return rpcSuccess(itxAnswerDetachedFromSession(value, expression, args));
   }
 }
 
@@ -87,6 +99,18 @@ export default {
       using peer = newWebSocketRpcSession(server, target);
       using api = newWebSocketRpcSession(client);
       const call = (method, ...args) => api.invoke(["itx", [method, ...args]]);
+      const tracked = await call("fromProducer");
+      const first = await tracked.increment();
+      const whileHeld = await call("released");
+      const second = await tracked.increment();
+      tracked[Symbol.dispose]();
+      // Let the release cross both RPC hops. Keep the same client connected.
+      let afterRelease = await call("released");
+      for (let i = 0; i < 20 && !afterRelease; ++i) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        afterRelease = await call("released");
+      }
+      const live = { first, second, whileHeld, afterRelease };
       using bare = await call("open");
       using wrapped = await call("wrapped");
       const twice = async counter => [await counter.increment(), await counter.increment()];
@@ -113,7 +137,7 @@ export default {
       let rejected = false;
       try { await left.draw("stale"); } catch { rejected = true; }
       marks.push(await right.draw("three"));
-      return Response.json({ counts, opened: await call("opened"), marks, rejected, closed: await call("closed") });
+      return Response.json({ live, counts, opened: await call("opened"), marks, rejected, closed: await call("closed") });
     } finally {
       client.close();
     }
@@ -152,6 +176,7 @@ test("a live answer keeps its identity and callbacks across Cap'n Web and the co
     const response = await runtime.dispatchFetch("https://mind.example/");
     if (!response.ok) throw new Error(await response.text());
     expect(await response.json()).toEqual({
+      live: { first: 1, second: 2, whileHeld: 0, afterRelease: 1 },
       counts: {
         bare: [1, 2],
         wrapped: [1, 2],

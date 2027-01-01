@@ -59,9 +59,16 @@ export function contextStub(
                 const { code, message, data } = result.error;
                 throw codedError(code, message, data);
               }
-              // workerd puts the session's disposer on the wrapper. Plain data is copied and the
-              // session let go; an answer that holds a stub gets the disposer, for its holder.
               const { data, [Symbol.dispose]: dispose } = result;
+              // A forwarded native stub already has a disposer. Give the caller its own
+              // reference and release the outer call, which would otherwise stay open.
+              if (result.forwardedStub && dispose) {
+                try {
+                  return (data as { dup(): unknown }).dup();
+                } finally {
+                  dispose.call(result);
+                }
+              }
               return releasedWhenPlain(data, dispose && (() => dispose.call(result)));
             } catch (error) {
               release();

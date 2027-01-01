@@ -10,6 +10,8 @@ test("an RPC success releases the original receiver exactly once, only for dispo
   const stub = Object.create(RpcStub.prototype, { [Symbol.dispose]: { value: dispose } });
   const result = rpcSuccess(stub);
   expect(result.data).toBe(stub);
+  expect(result.forwardedStub).toBe(true);
+  expect(rpcSuccess({ [Symbol.dispose]() {} }).forwardedStub).toBe(false);
   expect(dispose).not.toHaveBeenCalled();
   result[Symbol.dispose]!();
   result[Symbol.dispose]!();
