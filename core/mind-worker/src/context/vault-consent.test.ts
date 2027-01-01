@@ -4,27 +4,31 @@ import { vaultClientUrl } from "iterate/secret-placeholder";
 import { expect, test } from "vitest";
 
 // Exercise the actual Worker RPC hop. Node Request accepts redirect modes that workerd rejects.
-test("the vault owns consent and redirects, the application sees only the policy query", async () => {
+test.each(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"])(
+  "the vault owns redirects and only the policy query reaches the mind via %s", async topology => {
   const host = "iterate.example.com";
   const ITERATE = { type: "text", value: JSON.stringify({
     mindId: "a".repeat(64), controlPlaneHostname: host, zones: ["example.com"],
-    ownerEmails: ["owner@example.net"], topology: "full-cloudflare",
+    ownerEmails: ["owner@example.net"], topology,
   }) };
   const door = await worker("door", `
     import { boundaryResponse } from "./boundary-worker/src/http.ts";
+    import { mindTransportOf } from "./boundary-worker/src/mind-transport.ts";
     export default { async fetch(req, env, ctx) {
       if (req.method === "PUT") {
         await env.SECRETS.secret("/secrets/app", "set", await req.json());
         return new Response("ready");
       }
-      return boundaryResponse(req, env, ctx, {
+      const app = {
         async fetch(query) {
           if (query.url !== "https://app.example.com/policy" ||
               query.headers.get("x-itx-oauth-policy") !== "/secrets/app" ||
               (await query.json()).loan !== "sample") throw Error("unexpected policy");
           return Response.json({ scope: "read" });
         }
-      });
+      };
+      const mind = mindTransportOf({ ...env, MIND: app, PROVIDED_MIND: { getByName: () => app } });
+      return boundaryResponse(req, env, ctx, mind);
     } };`, { env: { ITERATE, SECRETS: { type: "worker", worker: "vault", exportName: "Secrets" } } });
   const vault = await worker("vault", 'export { default } from "./secrets-worker/src/worker.ts"; export * from "./secrets-worker/src/worker.ts";', {
     env: {
@@ -63,6 +67,7 @@ test("the vault owns consent and redirects, the application sees only the policy
     expect(target.origin).toBe("https://provider.example");
     expect(target.searchParams.get("redirect_uri")).toBe(endpoint + "/callback");
     const callback = endpoint + "/callback?state=" + target.searchParams.get("state") + "&code=private-code";
+    expect((await runtime.dispatchFetch(callback, { redirect: "manual" })).status).toBe(403);
     const back = await runtime.dispatchFetch(callback, {
       redirect: "manual", headers: { cookie: consent.headers.get("set-cookie")!.split(";")[0]! },
     });
