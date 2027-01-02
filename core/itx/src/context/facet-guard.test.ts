@@ -377,6 +377,35 @@ function setupRepo(claimed = false, path = "/repos/sample", beforeLock?: (ctx: o
   };
 }
 
+test("parallel cold repo reads prepare and open the same published worker once", async () => {
+  const repo = setupRepo();
+  await repo.host.startFacetsTheLastIncarnationRan();
+  const reads = await Promise.all(Array.from({ length: 4 }, () => repo.readRepo()));
+  expect(reads).toEqual(Array(4).fill("prepared"));
+  expect(repo.calls).toEqual(["ping guard", "produce", "open prepared"]);
+});
+
+test("newly published repo code can open while the old producer is stalled", async () => {
+  const repo = setupRepo();
+  await repo.host.startFacetsTheLastIncarnationRan();
+  const started = Promise.withResolvers<void>(), unblock = Promise.withResolvers<void>();
+  repo.producer(async () => {
+    started.resolve();
+    await unblock.promise;
+  });
+  const old = repo.readRepo();
+  await started.promise;
+  repo.publish();
+  repo.producer(async () => {});
+  try {
+    expect(await repo.readRepo()).toBe("prepared");
+  } finally {
+    unblock.resolve();
+  }
+  expect(await old).toBe("prepared");
+  expect(repo.calls.filter(call => call.startsWith("open"))).toEqual(["open prepared"]);
+});
+
 test.each(["/repos/sample", "/projects/embedded-repo"])(
   "a published RepoFacet at %s guards birth and quiet without predicting a root wake",
   async (path) => {

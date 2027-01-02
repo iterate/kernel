@@ -6,7 +6,6 @@ import { mindWorkerConfigOf } from "./config.ts";
 import { APPROVALS_ROOT_DESCRIPTION, approvalsRoot } from "./context/approvals.ts";
 import { BROWSER_ROOT_DESCRIPTION, cfBrowser } from "./context/browser.ts";
 import { mindScopedArtifacts } from "./context/cf-artifacts.ts";
-import { MINDS_ROOT_DESCRIPTION, mindsRoot } from "./context/minds.ts";
 import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
 import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
@@ -140,17 +139,6 @@ defineItxHost({
         build: (scope) => ticketsRoot(scope, { signingKey: config().signingKey, kv: env.MIND_KV }),
         everyContext: true,
         ofItsContext: true,
-      },
-      minds: {
-        description: MINDS_ROOT_DESCRIPTION,
-        build: (scope) =>
-          mindsRoot(scope, {
-            mind: config().controlPlaneHostname,
-            mindId: config().mindId,
-            simple: config().identity === "simple",
-            boundary: () => env.DOOR,
-          }),
-        everyContext: true,
       },
     };
   },

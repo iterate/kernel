@@ -89,6 +89,7 @@ type StorageGuard = {
   confirmed?: boolean;
   catchUp?: FacetDelivery | "spent";
   opening?: Promise<Activation>;
+  preparing?: { memo: FacetSpec; loaderId: string; current?: () => boolean; ready: Promise<boolean> };
   reviveOnOpen?: boolean;
   openAtBirth?: OpenAtBirth;
 };
@@ -1769,8 +1770,19 @@ export class FacetHost {
             const sibling = worker.vouched && worker.moduleIdentity
               ? this.#openedWorker(loaderId, name)
               : undefined;
+            // Coalesce cold reads outside the input lock. A new publication can
+            // start immediately. Each waiter binds its own handle after the swap.
+            const cold = !delivery && !resuming ? existing : undefined;
+            const pending = cold?.preparing;
+            if (pending?.memo === memo && pending.loaderId === loaderId && pending.current?.() !== false) {
+              await pending.ready;
+              await existing?.opening;
+              return this.#materialize(name, firstPartyClassName, memo, { platformStart, refreshed });
+            }
+            const ready = prepareCode(sibling);
+            if (cold) cold.preparing = { memo, loaderId, current: worker.isCurrent, ready };
             try {
-              separateWorker = await prepareCode(sibling);
+              separateWorker = await ready;
             } catch (error) {
               this.#deps.metrics(
                 "facet.activation_ms",
@@ -1781,6 +1793,8 @@ export class FacetHost {
                 name.slice(0, 100),
               );
               throw error;
+            } finally {
+              if (cold?.preparing?.ready === ready) cold.preparing = undefined;
             }
             if (early && !early.stillOwed()) throw unavailable();
             if (this.#facetStartupMemoByName.get(name) !== memo)

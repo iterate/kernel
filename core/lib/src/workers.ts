@@ -81,9 +81,6 @@ export interface Door {
   isMember(email: string): Promise<boolean>;
   memberList: AuthService["memberList"];
   proposeStatement: AuthService["proposeStatement"];
-  signForMind(
-    input: Parameters<AuthService["sign"]>[0] & { mind: string },
-  ): ReturnType<AuthService["sign"]>;
   fetchForMind(signFor: string, request: Request): Promise<Response>;
   queryTelemetry: TelemetryService["query"];
   sendEvents(events: StreamEvent[]): Promise<void>;

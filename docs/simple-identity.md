@@ -50,37 +50,16 @@ before.
 
 ## The meld is an OAuth grant
 
-Mind N wants to reach mind A. N's vault is the OAuth client, as it is of any provider:
+To let N call A, run this on N and give the approval link privately to a member of A.
 
 ```js
-import { meldOAuthOptions } from "iterate/simple-identity";
-const { path, options } = meldOAuthOptions({ to: "iterate.a.example", from: config });
-const { authorizationUrl } = await itx.secrets.beginOAuth(path, options);
-// a member of N opens authorizationUrl
+const { authorizationUrl } = await itx.meld.begin({ mind: "iterate.a.example" })
 ```
 
-`iterate/simple-identity` is a module of the npm package, for a repo's own build and tests. It
-is not among the modules that code loaded in a mind can import
-(`core/lib/src/publication-check/platform-entries.ts`): such code spells the same options itself, as
-`/repos/connect` does (`meld.ts`, with a test that holds them equal to `meldOAuthOptions`).
-
-The vault keeps the token as the secret `/secrets/meld.<A's hostname>` and refreshes it. No code
-of N reads it. `itx.minds.get("<A's hostname>").fetch(request)` of a simple mind sends the request
-with that token (`core/boundary-worker/src/rpc.ts`), and A's boundary stamps it in `x-itx-mind`,
-as it stamps a request that a mind with a key signed (`core/boundary-worker/src/stamp.ts`). What
-a mind may do at A is A's own code's rule, as before.
-
-**Who approves at A** (`core/auth-worker/src/authorize.ts`):
-
-- a member of A, on the consent page ("Let the mind at N in?"), or
-- nobody at A: the person in the browser is not signed in at A as a member, so A sends them to
-  sign in with their mind, N. N's consent page asks its member once ("Sign in to A with this
-  mind?"). A then knows that a member of N sits in the browser, and gives N its meld with no page.
-
-So the person's part of a meld is one link and one press, on their own mind.
-
-The grant has the scope `meld` alone, and reaches nothing that a member's token reaches: the API
-and the MCP server refuse it.
+The vault on N keeps and refreshes the grant at `/secrets/meld.iterate.a.example`.
+Use `itx.connectToCapnweb` with the vault placeholder to call A’s `/api`. A sees N as
+a mind with the `meld` scope. A’s own code decides which services and contexts N can use.
+A needs its own grant to call N. For two-way delivery, see `/repos/meld-app/README.md`.
 
 ## What a simple mind sends where a mind with a key sends a signed statement
 
@@ -92,7 +71,7 @@ mind with a key sends a statement in `iterate-auth-statement`, it sends
   hostname. A request with an `authorization` of its own is refused.
 
 The token leaves only for an origin in the meld's own `urls`, so the meld is made with the
-proxy's origin beside the other mind's own (`meldOAuthOptions({ urls })`). The
+proxy's origin beside the other mind's own (`itx.meld.begin({ mind, urls })`). The
 meld's log says each such use (`secret/operated`, verb `meldTokenFor`). A bearer binds no path and
 no body, as a statement does: the receiver reads them of the request.
 
@@ -142,8 +121,6 @@ is refused as before.
 
 ## What a simple mind does not do
 
-- **`itx.minds.get(hostname).deliverEvents`** throws on a simple mind: the delivery is signed. A
-  simple mind sends events to another mind with `.fetch(request)`.
 - **Readers of the signed log in a mind's own code** (`publishedMindOf` and its callers) do not
   know a simple mind. `mindAt(hostname)` reads either kind.
 

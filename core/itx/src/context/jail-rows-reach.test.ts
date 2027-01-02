@@ -100,7 +100,7 @@ test("(c) a script in the jail reaches none of the roots that the jail masks", a
     "itx.email.send({})",
     "itx.config.x()",
     "itx.kv.get('k')",
-    "itx.minds.get('peer').fetch()",
+    "itx.cache.match('k')",
     "itx.webhooks.get({}).fetch()",
     "itx.append({})",
     "itx.readEvents(0)",
@@ -202,7 +202,7 @@ const HOST_ROOTS = {
   email: false,
   url: true,
   webhooks: true,
-  minds: true,
+  cache: true,
 };
 defineItxHost({
   firstPartyFacets: {},

@@ -1159,11 +1159,6 @@ export interface IterateContextApi {
       keepCode(): Promise<{ modules: "resolved-memo" | "transformed"; ms: number; shared?: true }>;
     };
   };
-  minds: {
-    get(
-      domain: string,
-    ): InvokeHandle & { fetch(request: Request): Promise<Response> };
-  };
   subscribe(input: {
     name?: string;
     target:

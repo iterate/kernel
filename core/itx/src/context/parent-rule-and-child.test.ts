@@ -51,7 +51,7 @@ test("a context hop counts without formatting arguments, even on refusal", async
 test("a root of every context is read by the child's own table alone, even when the parent masks it or sets bare null", async () => {
   const mind = mindWith({ "/box": [mask("itx")] });
   expect(await mind.live("/box", "itx.append({})")).toBe(REFUSED);
-  expect(await mind.loaded("/box", "itx.minds.get('peer').fetch()")).toBe(REFUSED);
+  expect(await mind.loaded("/box", "itx.cache.match('k')")).toBe(REFUSED);
   for (const entry of [mind.live, mind.loaded]) {
     expect(await entry("/box/child", "itx.append({})")).toBe("/box/child: append({})");
     expect(await entry("/box/child", "itx.run('s')")).toBe('/box/child: run("s")');
@@ -110,7 +110,7 @@ test("only the context's OWN bare `itx => null` holds its code: the same calls f
       "itx.run('s')",
       "itx.workers.get({}).run()",
       "itx.fetch('u')",
-      "itx.minds.get('peer').x()",
+      "itx.cache.match('k')",
       "itx.whoami()",
     ])
       expect(await entry("/jail", call), call).toBe(REFUSED);
@@ -138,8 +138,8 @@ function row(match: string, target: string | null): ItxExpressionRewriteRule {
 }
 
 // As core/mind-worker/src/itx-host.ts registers them: `secrets` and `kv` at the root alone, and
-// `url`, `webhooks` and `minds` at every context. The harness below builds what each answers.
-const HOST_ROOTS = { secrets: false, kv: false, url: true, webhooks: true, minds: true };
+// `url`, `webhooks` and `cache` at every context. The harness below builds what each answers.
+const HOST_ROOTS = { secrets: false, kv: false, url: true, webhooks: true, cache: true };
 // core/mind-worker/src/context/telemetry.ts: a root that only a context's object builds
 const ROOTS_OF_THEIR_CONTEXT = ["tracing"];
 defineItxHost({
