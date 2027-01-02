@@ -5,6 +5,8 @@ import { expect, test } from "vitest";
 import { devMindSessionCookie } from "./access-sign-in.ts";
 import { isDevMind } from "./dev-mind.ts";
 import { authResponse } from "./http.ts";
+import { signInPage } from "./pages.ts";
+import { signInHref } from "./sign-in.ts";
 import { sqliteStack } from "./test-support/index.ts";
 import { userOf } from "./users.ts";
 
@@ -12,9 +14,27 @@ const OWNER = "owner@example.net";
 const ISSUER = "https://iterate.example.com";
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
-test("the sign-in page of a dev mind where nobody has a passkey offers Cloudflare's way alone", async () => {
-  const mind = mindOf({ devMind: true });
-  const page = await mind.page("/sign-in");
+test("a sole Cloudflare login preserves the complete sign-in destination", async () => {
+  const { env } = sqliteStack({ devMind: true });
+  const next = "/oauth2/auth?client_id=app&state=a%2Bb&scope=iterate%3Atemporary";
+  const answer = await authResponse(new Request(ISSUER + signInHref(next)), env, ctx);
+  expect(answer.status).toBe(303);
+  expect(answer.headers.get("cache-control")).toBe("no-store");
+  expect(answer.headers.get("location")).toBe(`/sign-in/access?${new URLSearchParams({ next })}`);
+});
+
+test("an alternative login keeps the chooser", async () => {
+  const response = signInPage({
+    mind: "iterate.example.com", next: "/", app: null, devMind: true,
+    noPasskeyYet: true, offersEmail: true, asksAtOpen: true,
+  });
+  const page = await response.text();
+  expect(page).toContain("Sign in with your email address");
+  expect(page).toContain("Sign in with Cloudflare");
+});
+
+test("explicit sign-out waits for a click before starting Cloudflare again", async () => {
+  const page = await mindOf({ devMind: true }).page("/sign-in?signed-out=1");
   expect(page).toContain("Sign in with Cloudflare");
   expect(page).not.toContain("Sign in with a passkey");
   expect(page).not.toContain("navigator.credentials");

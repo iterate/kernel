@@ -4,7 +4,7 @@ import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/s
 import { type AskingApp, appTile } from "./asking-app.ts";
 import { clientTile, shownLogoOf } from "./client-mark.ts";
 import type { MindMark } from "./mind-mark.ts";
-import { text } from "./util.ts";
+import { seeOther, text } from "./util.ts";
 
 export { type Fact, factsTable } from "iterate/standalone-page";
 export { text };
@@ -114,11 +114,13 @@ export function signInPage(input: {
   const forOwners = !input.app || input.app.members;
   const devMind = input.devMind && forOwners;
   const first = (input.noPasskeyYet || input.devMind) && forOwners;
-  // a dev mind where nobody has a passkey: there is none to sign in with, so the page offers none
-  const passkey =
-    devMind && input.noPasskeyYet
-      ? { body: "", script: undefined }
-      : passkeySignIn(next, { alone: !first, asksAtOpen: input.asksAtOpen && !first });
+  const noPasskey = devMind && input.noPasskeyYet;
+  // After explicit sign-out, an existing Access session would immediately sign the owner back in.
+  if (noPasskey && !input.offersEmail && !input.offersMind && input.asksAtOpen)
+    return seeOther(`/sign-in/access?${new URLSearchParams({ next })}`);
+  const passkey = noPasskey
+    ? { body: "", script: undefined }
+    : passkeySignIn(next, { alone: !first, asksAtOpen: input.asksAtOpen && !first });
   const asking = input.app ? appSignIn(input.app) : null;
   const way = (
     action: string,
