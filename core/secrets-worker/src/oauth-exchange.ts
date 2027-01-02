@@ -20,6 +20,7 @@ const Client = v.strictObject({
   clientAuth: v.picklist(["client_secret_basic", "client_secret_post"]),
   urls: v.array(https),
   profile: v.optional(text),
+  callback: v.optional(https),
 });
 
 // Validate at collection and again on use. Keep validation errors free of parsed material.
@@ -29,6 +30,10 @@ export function oauthClientOf(record: SecretRecord) {
         record.bodyFields?.length || record.lendTo?.length || record.lendTo === null) throw Error();
     const { config, clientSecret } = v.parse(v.strictObject({ config: text, clientSecret: text }), record.material);
     const client = v.parse(Client, { ...JSON.parse(config), clientSecret });
+    if (client.callback) {
+      const url = new URL(client.callback);
+      if (url.origin !== new URL(client.policy).origin || url.search || !url.pathname.endsWith("/callback")) throw Error();
+    }
     if (!client.urls.length || client.urls.some(url => new URL(url).origin !== url)) throw Error();
     if (![new URL(client.tokenEndpoint).origin, ...client.urls].every(origin => record.urls.includes(origin))) throw Error();
     return client;
@@ -82,7 +87,7 @@ async function browser(
   request: Request, endpoint: string, client: ClientConfig, key: string, binding: string, ask: (input: object) => Promise<Response>,
 ) {
   const url = new URL(request.url);
-  const callback = endpoint + "/callback";
+  const callback = client.callback ?? endpoint + "/callback";
   const get = (field: string) => url.searchParams.get(field) ?? "";
   if (url.origin + url.pathname === endpoint + "/authorize") {
     const redirectUri = new URL(get("redirect_uri"));
@@ -99,7 +104,8 @@ async function browser(
     const cookie = await sealedText(key, { info: binding + "/state/" + tx, plaintext: JSON.stringify(session) });
     const upstream = new URL(client.authorizationEndpoint);
     for (const [name, value] of Object.entries({
-      response_type: "code", client_id: client.clientId, redirect_uri: callback, state: tx,
+      response_type: "code", client_id: client.clientId, redirect_uri: callback,
+      state: client.callback ? "itx-vault:" + tx + ":" + endpoint.split("/").pop() : tx,
       code_challenge: challenge, code_challenge_method: "S256", scope,
     })) {
       if (value) upstream.searchParams.set(name, value);
@@ -108,7 +114,7 @@ async function browser(
     return redirect(upstream, cookiePrefix + tx + "=" + cookie + cookieFlags + "900");
   }
   const tx = get("state");
-  if (url.origin + url.pathname !== callback || !/^[a-f0-9-]{36}$/.test(tx)) return reply(400);
+  if (url.origin + url.pathname !== endpoint + "/callback" || !/^[a-f0-9-]{36}$/.test(tx)) return reply(400);
   const name = cookiePrefix + tx;
   const sealed = cookieValueOf(request.headers.get("cookie"), name);
   if (!sealed) return reply(403);
@@ -183,7 +189,7 @@ export async function exchangeClient(
           ticket.challenge !== await calculatePKCECodeChallenge(verifier)) return reply(400);
       id = ticket.id;
       scope = ticket.scope;
-      params = { code: ticket.code, redirect_uri: endpoint + "/callback", code_verifier: verifier };
+      params = { code: ticket.code, redirect_uri: client.callback ?? endpoint + "/callback", code_verifier: verifier };
     } else {
       const held = JSON.parse(await unsealedText(deps.key, { info, sealed: form.get("refresh_token") ?? "" }));
       params = { refresh_token: held.token };

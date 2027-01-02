@@ -9,7 +9,7 @@ import { isControlPlaneHostname } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
 import { ANONYMOUS_SESSION_PATH, BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, matchesIfNoneMatch } from "iterate/lib";
-import { VAULT_EXCHANGE_PATH, withoutOutsidePlaceholders } from "iterate/secret-placeholder";
+import { SECRET_PATH, VAULT_EXCHANGE_PATH, vaultClientUrl, withoutOutsidePlaceholders } from "iterate/secret-placeholder";
 import type { MindTarget } from "iterate/workers";
 import { boundaryConfigOf } from "./config.ts";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
@@ -65,12 +65,28 @@ export async function boundaryResponse(
     ctx.waitUntil(appended);
     return answer;
   };
-  if (!isControlPlaneHostname(config, url.hostname))
+  if (!isControlPlaneHostname(config, url.hostname)) {
+    // An app can register its own callback URL. Only the control plane has
+    // the host-only state cookie. Keep the code out of app handlers and caches.
+    if (request.method === "GET" && url.pathname.endsWith("/callback")) {
+      const state = /^itx-vault:([a-f0-9-]{36}):(.+)$/.exec(url.searchParams.get("state") ?? "");
+      if (state && SECRET_PATH.test("/secrets/" + state[2])) {
+        const to = new URL(vaultClientUrl(config.controlPlaneHostname, "/secrets/" + state[2]) + "/callback");
+        to.searchParams.set("state", state[1]!);
+        const code = url.searchParams.get("code");
+        if (code && !url.searchParams.has("error")) to.searchParams.set("code", code);
+        else to.searchParams.set("error", "access_denied");
+        return new Response(null, { status: 303, headers: {
+          location: to.href, "cache-control": "no-store", "referrer-policy": "no-referrer",
+        } });
+      }
+    }
     return edgeCachedPublic(request, url, ctx, own === true, () =>
       mindHostResponse(request, { auth: env.AUTH, config }, (forwarded) =>
         mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
       ),
     );
+  }
   // Never route the token request or the issuer response through the application.
   if (url.pathname.startsWith(VAULT_EXCHANGE_PATH + "/"))
     return env.SECRETS.exchange(request, (policy) => mind.fetch(policy));

@@ -47,7 +47,9 @@ test.each(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]
   const runtime = new Miniflare({ workers: [door, vault] });
   try {
     const endpoint = vaultClientUrl(host, "/secrets/app");
+    const alias = topology === "full-cloudflare" ? "https://app.example.com/clients/app/callback" : undefined;
     const config = JSON.stringify({
+      callback: alias,
       clientId: "app", clientAuth: "client_secret_post", policy: "https://app.example.com/policy",
       authorizationEndpoint: "https://provider.example/auth", tokenEndpoint: "https://provider.example/token",
       urls: ["https://api.example"],
@@ -65,8 +67,15 @@ test.each(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]
     expect(consent.status).toBe(302);
     const target = new URL(consent.headers.get("location")!);
     expect(target.origin).toBe("https://provider.example");
-    expect(target.searchParams.get("redirect_uri")).toBe(endpoint + "/callback");
-    const callback = endpoint + "/callback?state=" + target.searchParams.get("state") + "&code=private-code";
+    expect(target.searchParams.get("redirect_uri")).toBe(alias ?? endpoint + "/callback");
+    let callback = target.searchParams.get("redirect_uri") + "?state=" + target.searchParams.get("state") + "&code=private-code";
+    if (alias) {
+      const handoff = await runtime.dispatchFetch(callback, { redirect: "manual" });
+      expect(handoff.status).toBe(303);
+      expect(handoff.headers.get("referrer-policy")).toBe("no-referrer");
+      callback = handoff.headers.get("location")!;
+      expect(callback.split("?")[0]).toBe(endpoint + "/callback");
+    }
     expect((await runtime.dispatchFetch(callback, { redirect: "manual" })).status).toBe(403);
     const back = await runtime.dispatchFetch(callback, {
       redirect: "manual", headers: { cookie: consent.headers.get("set-cookie")!.split(";")[0]! },
