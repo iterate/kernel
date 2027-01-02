@@ -9,6 +9,7 @@ export const PLATFORM_ENTRIES = [
   "iterate/email",
   "iterate/api",
   "iterate/lib",
+  "iterate/mind-identity-log",
   "iterate/expression",
   "iterate/principal",
   "iterate/standalone-page",
