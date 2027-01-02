@@ -191,7 +191,7 @@ export async function exchangeClient(
       limit = held.granted;
       id = held.id;
     }
-    const context = { peer, loan, grant, id, scope };
+    const context = { peer, loan, grant, id, scope, attempt: crypto.randomUUID() };
     const authorized = await ask(context);
     if (!authorized.ok) return refusal(authorized);
     const tokenRequest = oauthTokenRequest({ ...client, params: { grant_type: grant, ...params } });
