@@ -171,7 +171,7 @@ export async function exchangeClient(
     if (!loan || (grant !== "authorization_code" && grant !== "refresh_token")) return reply(400);
     const initial = grant === "authorization_code";
     const info = "oauth-refresh/" + await sha256Hex(JSON.stringify([binding, peer, loan]));
-    let params: Record<string, string>, scope: string, limit: string | undefined, id: string | undefined;
+    let params: Record<string, string>, scope: string, limit: string | undefined, id: string;
     if (initial) {
       const ticket: Consent & { code: string; id: string } = JSON.parse(await unsealedText(deps.key, {
         info: binding + "/code", sealed: form.get("code") ?? "",
@@ -189,13 +189,23 @@ export async function exchangeClient(
       params = { refresh_token: held.token };
       scope = held.scope;
       limit = held.granted;
+      id = held.id;
     }
     const context = { peer, loan, grant, id, scope };
     const authorized = await ask(context);
     if (!authorized.ok) return refusal(authorized);
     const tokenRequest = oauthTokenRequest({ ...client, params: { grant_type: grant, ...params } });
     const response = await attempt(() => deps.send(tokenRequest));
-    if (!response.ok) return refusal(response, 400);
+    if (!response.ok) {
+      if (!initial && response.status === 400) {
+        const error = await response.json<{ error?: string }>().catch(() => null);
+        if (error?.error === "invalid_grant") {
+          const ended = await ask({ ...context, invalidGrant: true });
+          if (!ended.ok) return refusal(ended);
+        }
+      }
+      return refusal(response, 400);
+    }
     const tokens: unknown = await response.json().catch(() => null);
     if (!tokens) return reply(502);
     if (!isRecord(tokens) || tokens.ok === false || typeof tokens.access_token !== "string" ||
@@ -218,7 +228,7 @@ export async function exchangeClient(
       access_token: tokens.access_token, scope: granted, public: metadata,
       ...(Number.isFinite(Number(tokens.expires_in)) && { expires_in: Number(tokens.expires_in) }),
       ...(refresh && {
-        refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: refresh, scope, granted }) }),
+        refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: refresh, id, scope, granted }) }),
       }),
     });
   } catch {
