@@ -1,7 +1,7 @@
 // Retries ride the DO alarm because facets have no alarm (workerd#6810).
 
 import type { ItxExpression } from "iterate/expression";
-import { codedError, errorCode, jsonEqual, reportIssue, withTimeout } from "iterate/lib";
+import { codedError, errorCode, jsonEqual, releaseRpcSessions, reportIssue, withTimeout } from "iterate/lib";
 import {
   durableLadderDelayMs,
   failureKind,
@@ -11,7 +11,7 @@ import {
 import type { StreamPage } from "iterate/api";
 import { type StreamEvent, consumesEvent, type ScannedRange } from "iterate/stream/processor";
 import { causeOfDelivery, deepestCause, recordRefusal, type Cause } from "../cause.ts";
-import { callOn, walkSteps, FacetHandle, RpcStubHandle } from "../context/dispatch.ts";
+import { awaitAnswerReleasedIfRejected, callOn, walkSteps, FacetHandle, holdsRpcSession, RpcStubHandle } from "../context/dispatch.ts";
 import type { Metrics } from "../metrics.ts";
 import {
   type CoreState,
@@ -158,6 +158,12 @@ function facetBusy(record: SubscriptionDeliveryRecord): boolean {
   return !!(record.pushing || record.recovering ||
     (record.pendingPush && record.guardedPush === record.cursor));
 }
+
+// A method's receiver can be a native stub returned by a remote factory. Its
+// lookup owns a running RPC until disposal, even after the method has replied.
+// Kernel facet and callback handles are reusable and own no such session.
+const receiverOf = (head: unknown): Disposable | undefined =>
+  holdsRpcSession(head) ? { [Symbol.dispose]: () => releaseRpcSessions([head]) } : undefined;
 
 type EvaluatedTargetHead = {
   head: unknown;
@@ -518,6 +524,7 @@ export class SubscriptionDelivery {
   async #catchUpFacetRow(name: string, row: Subscription, alarmAttempt?: number): Promise<number | undefined> {
     const started = Date.now();
     const { head } = await this.#evaluateItxExpressionTargetHead(name, row);
+    using receiver = receiverOf(head);
     if (!this.#isStillTheRow(name, row)) return;
     if (!(head instanceof FacetHandle)) return;
     const owed = this.cursor(name);
@@ -871,6 +878,7 @@ export class SubscriptionDelivery {
         if (!targetIsLentCallback(state, row)) return undefined;
         try {
           const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
+          using receiver = receiverOf(head);
           if (!(head instanceof RpcStubHandle)) return undefined;
           return { call, takes: (event: StreamEvent) => !row.filter && rowTakes(row, event) };
         } catch {
@@ -910,6 +918,7 @@ export class SubscriptionDelivery {
     try {
       if (!this.#isStillTheRow(name, row)) return;
       const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
+      using receiver = receiverOf(head);
       if (!this.#isStillTheRow(name, row)) return;
       if (head instanceof RpcStubHandle) {
         if (!this.#deliveryCharsInFlight.tryTake(chars)) {
@@ -1222,11 +1231,12 @@ export class SubscriptionDelivery {
       return cached;
     const evaluated = await this.#evaluateItxExpressionTargetHead(name, row);
     if (!this.#isStillTheRow(name, row)) return evaluated;
-    this.#deliveryRecordFor(name).evaluatedTargetHead = {
-      configuredAtOffset: row.configuredAtOffset,
-      rewriteRulesRef,
-      ...evaluated,
-    };
+    if (!holdsRpcSession(evaluated.head))
+      this.#deliveryRecordFor(name).evaluatedTargetHead = {
+        configuredAtOffset: row.configuredAtOffset,
+        rewriteRulesRef,
+        ...evaluated,
+      };
     if (isFanOutRow(this.#stream.coreReducedState, row)) {
       const record = this.#deliveryRecordFor(name);
       const route = routeDigestOf(evaluated.routedTo);
@@ -1257,9 +1267,8 @@ export class SubscriptionDelivery {
       const walked = method
         ? (await walkSteps({ value: head, receiver: undefined }, [[method, ...args]])).value
         : await callOn(head, undefined, args);
-      const result = await walked;
-      if (typeof result === "object" && result && Symbol.dispose in result)
-        (result as Disposable)[Symbol.dispose]();
+      const result = await awaitAnswerReleasedIfRejected(walked);
+      releaseRpcSessions([result]);
     };
     const call = async (events: StreamEvent[], range: ScannedRange): Promise<void> => {
       if (head instanceof FacetHandle && method === "processEventBatch") {
@@ -1447,12 +1456,17 @@ export class SubscriptionDelivery {
           }
           const attemptStartedAt = Date.now();
           try {
-            const { call } = await this.#evaluateTargetHeadForRow(name, row);
-            if (!this.#isStillTheRow(name, row) || !this.cursor(name)) continue;
-            await withTimeout(
-              this.#runAsDelivery(events, () => call(events, range)).catch((error: unknown) =>
+            const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
+            // The watchdog can expire before the actual call settles.
+            const deliver = async () => {
+              using receiver = receiverOf(head);
+              if (!this.#isStillTheRow(name, row) || !this.cursor(name)) return;
+              await this.#runAsDelivery(events, () => call(events, range)).catch((error: unknown) =>
                 this.#settleLoopLimit(error),
-              ),
+              );
+            };
+            await withTimeout(
+              deliver(),
               CURSOR_DELIVERY_CALL_WATCHDOG_MS,
               `subscription "${name}"`,
             );
@@ -1763,7 +1777,8 @@ export class SubscriptionDelivery {
     const { offset } = call.event;
     let settled = false;
     const operation = (async () => {
-      const { deliverEvent } = await this.#evaluateTargetHeadForRow(name, row);
+      const { head, deliverEvent } = await this.#evaluateTargetHeadForRow(name, row);
+      using receiver = receiverOf(head);
       if (!this.#isStillTheRow(name, row)) return false;
       const filtered = evaluateFilter(row.filter, call.event);
       if ("error" in filtered) throw filtered.error;

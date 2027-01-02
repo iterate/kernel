@@ -19,7 +19,7 @@ const RPC_SESSION_BRANDS: (abstract new (...args: never[]) => unknown)[] = [];
 export function registerRpcSessionBrand(brand: abstract new (...args: never[]) => unknown): void {
   RPC_SESSION_BRANDS.push(brand);
 }
-const holdsRpcSession = (v: unknown): boolean => RPC_SESSION_BRANDS.some((b) => v instanceof b);
+export const holdsRpcSession = (v: unknown): boolean => RPC_SESSION_BRANDS.some((b) => v instanceof b);
 
 export const isMissingRpcMethod = (error: unknown, method: string): boolean =>
   String(error).includes(`does not implement the method "${method}"`);
