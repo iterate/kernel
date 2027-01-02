@@ -171,7 +171,7 @@ export async function exchangeClient(
     if (!loan || (grant !== "authorization_code" && grant !== "refresh_token")) return reply(400);
     const initial = grant === "authorization_code";
     const info = "oauth-refresh/" + await sha256Hex(JSON.stringify([binding, peer, loan]));
-    let params: Record<string, string>, scope: string, id: string | undefined;
+    let params: Record<string, string>, scope: string, limit: string | undefined, id: string | undefined;
     if (initial) {
       const ticket: Consent & { code: string; id: string } = JSON.parse(await unsealedText(deps.key, {
         info: binding + "/code", sealed: form.get("code") ?? "",
@@ -188,6 +188,7 @@ export async function exchangeClient(
       const held = JSON.parse(await unsealedText(deps.key, { info, sealed: form.get("refresh_token") ?? "" }));
       params = { refresh_token: held.token };
       scope = held.scope;
+      limit = held.granted;
     }
     const context = { peer, loan, grant, id, scope };
     const authorized = await ask(context);
@@ -199,21 +200,25 @@ export async function exchangeClient(
     if (!tokens) return reply(502);
     if (!isRecord(tokens) || tokens.ok === false || typeof tokens.access_token !== "string" ||
         !/^[!-~]+$/.test(tokens.access_token)) return reply(400);
-    const granted = typeof tokens.scope === "string" ? tokens.scope : undefined;
+    if (tokens.scope !== undefined && typeof tokens.scope !== "string") return reply(400);
+    // Policy checks the original request. The isolated function checks each
+    // renewal against the previous grant, including when no new token rotates.
+    const granted = tokens.scope ?? limit;
     const facts = client.profile ? await oauthProfile(deps.loader, { profile: client.profile, urls: input.urls },
       tokens, [client.clientSecret, params.code, params.code_verifier, params.refresh_token],
-      { initial, requested: scope, scope: granted }, deps.send) : {};
+      { initial, requested: limit ?? scope, scope: granted }, deps.send) : {};
     if (facts === undefined) return reply(502);
     if (!isRecord(facts)) return reply(403);
     const approved = await ask({ ...context, facts });
     if (!approved.ok) return refusal(approved);
     const metadata = initial ? (await approved.json<{ public?: Record<string, string> }>()).public : undefined;
-    const rotated = tokens.refresh_token;
+    const refresh = typeof tokens.refresh_token === "string" && tokens.refresh_token
+      ? tokens.refresh_token : params.refresh_token;
     return reply(200, {
       access_token: tokens.access_token, scope: granted, public: metadata,
       ...(Number.isFinite(Number(tokens.expires_in)) && { expires_in: Number(tokens.expires_in) }),
-      ...(typeof rotated === "string" && rotated && {
-        refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: rotated, scope }) }),
+      ...(refresh && {
+        refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: refresh, scope, granted }) }),
       }),
     });
   } catch {
