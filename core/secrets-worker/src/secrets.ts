@@ -14,6 +14,7 @@ import {
   type SecretRefresh,
 } from "iterate/api";
 import { codedError } from "iterate/lib";
+import { retryAfterMs } from "iterate/platform-retry";
 import { isMindControlPlaneHostname, isMindId } from "iterate/signed";
 import {
   basicCredentialOf,
@@ -751,12 +752,19 @@ export async function oauthTokensOf(
 
 export type ClientSecretOf = (clientSecret: string, tokenEndpoint: string) => Promise<string>;
 
+// Pass only a bounded duration across vaults, never the upstream header text.
+export function oauthRetryMs(response: Response): number {
+  if (response.status !== 429 && response.status !== 503) return 0;
+  const delay = retryAfterMs(response.headers.get("retry-after"));
+  return delay ? Math.min(delay, 600_000) : response.status === 429 ? 30_000 : 0;
+}
+
 export class RefreshUnanswered extends Error {
-  readonly notAtOnce: boolean;
+  readonly retryMs: number;
   // Erasable syntax: no parameter properties.
-  constructor(message: string, notAtOnce = false) {
+  constructor(message: string, retryMs = 0) {
     super(message);
-    this.notAtOnce = notAtOnce;
+    this.retryMs = retryMs;
   }
 }
 
@@ -784,15 +792,13 @@ export async function refreshSecretMaterial(
       resource: refresh.resource,
     },
   });
-  const response = await fetchFn(request).catch((error: unknown) => {
-    throw new RefreshUnanswered(
-      `${refresh.kind}: the token endpoint did not answer (${error instanceof Error ? error.message : String(error)})`,
-    );
+  const response = await fetchFn(request).catch(() => {
+    throw new RefreshUnanswered(`${refresh.kind}: the token endpoint did not answer`);
   });
   if (response.status === 408 || response.status === 429 || response.status >= 500)
     throw new RefreshUnanswered(
       `${refresh.kind}: the token endpoint answered ${response.status}`,
-      response.status === 429 || response.status === 504,
+      oauthRetryMs(response),
     );
   const { [ACCESS_TOKEN_EXPIRES_AT]: _ended, ...kept } = record;
   return { ...kept, ...(await oauthTokensOf(response, refresh.kind)) };

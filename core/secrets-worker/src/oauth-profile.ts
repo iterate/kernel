@@ -1,6 +1,7 @@
 import type { WorkerEntrypoint } from "cloudflare:workers";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { sha256Hex } from "iterate/acts";
+import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import { isRecord } from "./secrets.ts";
 
 type Read = (url: string) => Promise<{ status: number; body: unknown }>;
@@ -64,7 +65,7 @@ export async function oauthProfile(
     const profile = worker.getEntrypoint<Profile>("Profile");
     const result = await profile.run(checked({ ...input, ids }), read);
     return transient ? undefined : result;
-  } catch {
-    return transient ? undefined : null;
+  } catch (error) {
+    return transient || isPlatformFailureKind(failureKind(error)) ? undefined : null;
   } finally { active = false; }
 }

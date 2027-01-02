@@ -1,6 +1,7 @@
 import { Miniflare } from "miniflare";
 import { decodeFacts, FACTS_HEADER } from "iterate/facts";
 import { ITX_PERSON_HEADER, ITX_PRINCIPAL_HEADER } from "iterate/principal";
+import type { SecretsService } from "iterate/workers";
 import { signedByStack } from "../../../../auth-worker/src/stack-key.ts";
 import { verifiedStatement } from "../../../../auth-worker/src/keys.ts";
 import { localIdentities, registered } from "../../../../auth-worker/src/test-support/registered.ts";
@@ -120,6 +121,7 @@ export async function vaultPair() {
   return { consent, host: owner.hostname, owner: owner.mindId,
     use: (path: string, url: string, field = "accessToken") => runtime.dispatchFetch("https://test.example", { method: "POST", body: JSON.stringify({ path, url, field }) }), peer: { actor: guest.mindId, hostname: guest.hostname },
     edges, call, visit, identity: localIdentities(owner, guest),
+    listSecrets: async () => (await runtime.getBindings<{ borrower: SecretsService }>("driver")).borrower.listSecrets(),
     facts: (res: Response) => decodeFacts(res.headers.get(FACTS_HEADER)!),
     async dispose() { await runtime.dispose(); owner.db.close(); guest.db.close(); },
   };

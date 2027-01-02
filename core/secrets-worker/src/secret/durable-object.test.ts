@@ -1092,8 +1092,86 @@ function oauthHarness() {
     const cb = `${provider.searchParams.get("redirect_uri")}?state=${encodeURIComponent(provider.searchParams.get("state")!)}&code=initial-code`;
     return { html, done: await visit(cb, cookie) };
   };
-  return { call, use, complete };
+  return { call, use, complete, secretOf: env.SECRET.getByName };
 }
+
+test("OAuth compares the slot at begin and again before committing the grant", async () => {
+  const { call, secretOf } = oauthHarness();
+  const begin = async (ifVersion: unknown) => {
+    const answer = await call(PATH, "beginOAuth", {
+      authorizationEndpoint: OAUTH_AUTH + "/authorize", tokenEndpoint: OAUTH_TOKEN,
+      clientId: "example", clientAuth: "none", anyoneWithLink: true, ifVersion,
+    }) as { result: { nonce: string } };
+    return answer.result.nonce;
+  };
+  const finish = (nonce: string) => secretOf(PATH).completeOAuth(PATH, { nonce, code: "example", by: null });
+  const set = () => call(PATH, "set", { material: "replacement", urls: [OAUTH_API] });
+  const version = async () => (await call(PATH, "describe") as { version: number }).version;
+  for (const invalid of [null, -1, 0.5, "0"]) await expect(begin(invalid)).rejects.toThrow(/ifVersion/);
+  await expect(begin(1)).rejects.toThrow("Secret changed");
+  const initial = await begin(0);
+  await set();
+  await expect(finish(initial)).rejects.toThrow("changed since");
+  const held = await version();
+  // A competing write reserves its version while begin is preparing PKCE.
+  const raced = begin(held);
+  const writing = set();
+  await expect(raced).rejects.toThrow("Secret changed");
+  await writing;
+  const accepted = await begin(await version());
+  await expect(begin(0)).rejects.toThrow("Secret changed");
+  await expect(begin(held)).rejects.toThrow("Secret changed");
+  let replace = true;
+  gatewayOf(async () => {
+    if (replace) await set();
+    return Response.json({ access_token: "example-access" });
+  });
+  await expect(finish(accepted)).resolves.toHaveProperty("refused");
+  await call(PATH, "delete");
+  replace = false;
+  await expect(finish(await begin(0))).resolves.toHaveProperty("result");
+  expect(await version()).toBeGreaterThan(held);
+});
+
+test.each([429, 503])("OAuth refresh cooldown on %i covers expiry and 401, and ends on replacement", async status => {
+  const { call, use } = oauthHarness();
+  const set = (expired: boolean) => call(PATH, "set", {
+    material: {
+      accessToken: "old", refreshToken: "renew", clientId: "client",
+      ...(expired && { accessTokenExpiresAt: new Date(0).toISOString() }),
+    },
+    urls: [OAUTH_API], refresh: oauthRefresh(),
+  });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  let calls = 0;
+  gatewayOf(req => {
+    if (req.url !== OAUTH_TOKEN) return new Response(null, { status: 401 });
+    calls++;
+    return new Response(null, { status, headers: status === 503 ? { "retry-after": "4" } : {} });
+  });
+  const read = async () => {
+    const result = await use(PATH, OAUTH_API + "/data");
+    expect(result.status).toBe(401);
+    expect(decodeFacts(result.headers.get(FACTS_HEADER) || "")[0]?.events).toContainEqual(expect.objectContaining({
+      type: "events.iterate.com/secret/refreshed", payload: expect.objectContaining({ answerLost: true }),
+    }));
+  };
+  await set(true);
+  await read();
+  await read();
+  expect(calls).toBe(1);
+  await set(false);
+  await read();
+  expect(calls).toBe(2);
+  const until = start + (status === 503 ? 4_000 : 30_000);
+  clock.mockReturnValue(until - 1);
+  await read();
+  expect(calls).toBe(2);
+  clock.mockReturnValue(until);
+  await read();
+  expect(calls).toBe(3);
+});
 
 test("standard OAuth separates tokenEndpoint from API urls, defaults urls, and refreshes without leaking tokens", async () => {
   const [p, defP] = ["/secrets/separate", "/secrets/def"];

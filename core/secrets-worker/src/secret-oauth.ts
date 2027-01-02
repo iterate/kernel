@@ -104,7 +104,7 @@ function nextUrlOf(next: unknown, origins: readonly string[]): string | null {
   return url.href;
 }
 
-const MELD_OAUTH_KEYS = new Set(["meld", "urls", "next", "programmatic"]);
+const MELD_OAUTH_KEYS = new Set(["meld", "urls", "next", "programmatic", "ifVersion"]);
 
 export function normalizeSecretOAuth(
   given: unknown,
@@ -129,7 +129,7 @@ export function normalizeSecretOAuth(
     if (disallowed.length)
       throw codedError(
         "INVALID_INPUT",
-        `secrets.beginOAuth: with a meld hostname, only urls, next and programmatic may be passed`,
+        `secrets.beginOAuth: with a meld hostname, only urls, next, programmatic and ifVersion may be passed`,
       );
     if (!meld || typeof given.meld !== "string")
       throw codedError("INVALID_INPUT", "secrets.beginOAuth: specify the meld peer hostname");

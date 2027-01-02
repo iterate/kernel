@@ -317,6 +317,8 @@ export type SecretEqualsVerification = {
 };
 
 export type SecretOAuthOptions = {
+  /** Require an empty slot (0) or this exact stored version when beginning authorization. */
+  ifVersion?: number;
   /** A public client grant with no automatic refresh. Requires revocationEndpoint. Delete reports whether revocation succeeded. */
   temporary?: boolean;
   /** For a temporary grant, paste the provider's loopback redirect into the vault page. */

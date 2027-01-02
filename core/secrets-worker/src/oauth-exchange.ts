@@ -1,13 +1,14 @@
 import { calculatePKCECodeChallenge } from "oauth4webapi";
 import { sha256Hex } from "iterate/acts";
 import { cookieValueOf } from "iterate/lib";
+import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import { SECRET_OAUTH_CALLBACK_PATH, VAULT_POLICY_HEADER, vaultClientPath } from "iterate/secret-placeholder";
 import { isMindControlPlaneHostname, VAULT_EXCHANGE } from "iterate/signed";
 import type { AuthService, SecretsService } from "iterate/workers";
 import * as v from "valibot";
 import { oauthProfile } from "./oauth-profile.ts";
 import { sealedText, unsealedText } from "./secret/key-ops.ts";
-import { isRecord, oauthTokenRequest, type SecretRecord } from "./secrets.ts";
+import { isRecord, oauthRetryMs, oauthTokenRequest, type SecretRecord } from "./secrets.ts";
 
 type Send = (request: Request) => Promise<Response>;
 const https = v.pipe(v.string(), v.check((s) => {
@@ -71,8 +72,12 @@ async function attempt(run: () => Promise<Response>) {
   try { return await run(); } catch { return reply(502); }
 }
 
-function refusal({ status }: Response, denied = 403) {
-  return reply(status === 408 || status === 429 ? status : status >= 500 ? 502 : denied);
+function refusal(response: Response, denied = 403) {
+  const { status } = response;
+  const delay = oauthRetryMs(response);
+  const result = reply(status === 408 || delay ? status : status >= 500 ? 502 : denied);
+  if (delay) result.headers.set("retry-after", String(Math.ceil(delay / 1000)));
+  return result;
 }
 
 type ClientConfig = v.InferOutput<typeof Client>;
@@ -237,8 +242,8 @@ export async function exchangeClient(
         refresh_token: await sealedText(deps.key, { info, plaintext: JSON.stringify({ token: refresh, id, scope, granted }) }),
       }),
     });
-  } catch {
+  } catch (error) {
     // Provider diagnostics, policy replies and transport errors may contain credentials.
-    return reply(400);
+    return reply(isPlatformFailureKind(failureKind(error)) ? 502 : 400);
   }
 }

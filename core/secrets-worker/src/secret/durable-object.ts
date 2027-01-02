@@ -1082,6 +1082,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       [controlPlaneOrigin, ...(mindOrigin ? [mindOrigin] : [])],
       { path, from: config },
     );
+    const ifVersion = isRecord(options) ? options.ifVersion : undefined;
+    if (ifVersion !== undefined && (typeof ifVersion !== "number" || !Number.isSafeInteger(ifVersion) || ifVersion < 0))
+      throw codedError("INVALID_INPUT", "secrets.beginOAuth: ifVersion must be a nonnegative integer");
     const nonce = crypto.randomUUID();
     try {
       await this.#clientSecretOf(path)(normalized.clientSecret, normalized.tokenEndpoint);
@@ -1094,6 +1097,14 @@ export class SecretDurableObject extends DurableObject<Env> {
       state: stateOf({ path, nonce }),
       nonce,
     });
+    // Compare after all awaits, in the same turn that saves the pending attempt.
+    // A writer reserves a version before sealing. A deleted slot keeps its version.
+    const basedOn = this.#version();
+    if (ifVersion !== undefined) {
+      const held = this.#current()?.cell.version;
+      if ((held ?? 0) !== ifVersion || basedOn !== (held ?? this.ctx.storage.kv.get<number>("deleted-through") ?? 0))
+        throw codedError("INVALID_INPUT", "Secret changed or a replacement is in progress");
+    }
     const previous = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (this.ctx.storage.kv.get("revoked") === false ||
         this.ctx.storage.kv.get<Completed>("completed")?.revoke ||
@@ -1105,7 +1116,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     this.ctx.storage.kv.delete("revoked");
     this.ctx.storage.kv.put<PendingAttempt>("pending", {
       ...pending,
-      basedOn: this.#version(),
+      basedOn,
       authorizationUrl,
     });
     return {
@@ -2215,6 +2226,9 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
     let next: Record<string, unknown>;
     try {
+      const paused = this.ctx.storage.kv.get<{ nonce: string; until: number }>("refresh-paused");
+      if (paused?.nonce === nonce && paused.until > Date.now())
+        throw new RefreshUnanswered("Token refresh is temporarily paused");
       if (refresh.kind === "github-app-installation")
         next = {
           ...(isRecord(record.material) && record.material),
@@ -2250,6 +2264,8 @@ export class SecretDurableObject extends DurableObject<Env> {
       const message = error instanceof Error ? error.message : String(error);
       if (this.#current()?.cell.nonce !== nonce) return [];
       const answerLost = error instanceof RefreshUnanswered;
+      if (error instanceof RefreshUnanswered && error.retryMs > 0)
+        this.ctx.storage.kv.put("refresh-paused", { nonce, until: Date.now() + error.retryMs });
       console.info({ event: "secret.refreshed", path, ok: false, answerLost, error: message });
       throw new RefreshFailed(
         message,
