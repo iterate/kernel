@@ -29,3 +29,33 @@ test("a subscription addressed to a mind stays there when its hostname changes h
   expect(signForMind).toHaveBeenCalledWith(expect.objectContaining({ mind: "b".repeat(64), path: "/notes" }));
   expect(send).toHaveBeenCalledOnce();
 });
+
+test.each(["ok", "rejected", "read failure"])("releases the delivery reply after %s", async (outcome) => {
+  const events = [{ path: "/notes", offset: 1, type: "example.com/note", payload: {} }];
+  const delivery = await sha256Hex(JSON.stringify(events));
+  const sequence: string[] = [];
+  const body = new ReadableStream({
+    pull(controller) {
+      sequence.push("read");
+      if (outcome === "read failure") return controller.error(new Error("broken body"));
+      controller.enqueue(new TextEncoder().encode("ack"));
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  const response = Object.assign(new Response(body, { status: outcome === "rejected" ? 503 : 200 }), {
+    [Symbol.dispose]() { sequence.push("release"); },
+  });
+  const context = {
+    caller: () => ({ delivery }),
+    context: () => ({ invoke: async () => response }),
+  } as unknown as ItxHostRootContext;
+  const peer = mindsRoot(context, {
+    mind: "one.example",
+    mindId: "a".repeat(64),
+    boundary: () => ({ signForMind: async () => ({}) }) as never,
+  }).get("two.example");
+  const sent = peer.invoke([["deliverEvents", events]]);
+  if (outcome === "ok") await sent;
+  else await expect(sent).rejects.toThrow(outcome === "rejected" ? /503.*ack/ : "broken body");
+  expect(sequence).toEqual(["read", "release"]);
+});

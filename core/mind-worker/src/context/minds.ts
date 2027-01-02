@@ -1,6 +1,6 @@
-import { LookupHandle, type ItxHostRootContext } from "core-itx";
+import { LookupHandle, type ItxHostRootContext, untilBodyEnds } from "core-itx";
 import { type InvokeHandle, print } from "iterate/expression";
-import { codedError } from "iterate/lib";
+import { codedError, releaseRpcSessions } from "iterate/lib";
 import { publishedMindOf } from "iterate/mind-identity-log";
 import {
   isMindControlPlaneHostname,
@@ -40,10 +40,16 @@ export function mindsRoot(
     boundary: () => Pick<Door, "signForMind">;
   },
 ) {
-  const ownFetch = async (request: Request) =>
-    (await context
+  const ownFetch = async (request: Request) => {
+    const reply = (await context
       .context("/")
       .invoke(["itx", "fetch"], [request], hopCaller(context))) as Response;
+    // Identity pages and receipts are read here. The response owns a root
+    // RPC until its body finishes, including cancellation after a deadline.
+    if (reply.body) return untilBodyEnds(reply, () => {}) as Response;
+    releaseRpcSessions([reply]);
+    return reply;
+  };
   return {
     get: (peer: string) => {
       if ((!isMindControlPlaneHostname(peer) && !isMindId(peer)) || [mind, mindId].includes(peer))
